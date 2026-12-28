@@ -2,104 +2,574 @@ import Sabrina.Semantics.OWL2.Syntax
 import Sabrina.Semantics.Rules.SWRL
 import Std.Data.HashMap
 
-/-! Recursive-descent parser for W3C OWL 2 Functional-Style Syntax (`.ofn`)
+/-! Total recursive-descent parser for W3C OWL 2 Functional-Style Syntax (`.ofn`),
     producing `Sabrina.OWL2.Ontology`, standalone OWL 2 query axioms, and
     multi-document `Import(...)` closure resolution with version IRIs and
-    document-scoped anonymous individuals. -/
+    document-scoped anonymous individuals.
+
+    All lexer and parser functions are total (no `partial`, no fuel limits):
+    - `parseDocumentUnbounded` accepts exactly the `FunctionalSyntaxSpec.Reads` relation
+      (W3C 2012 Functional-Style Syntax plus extensions E1–E4).
+    - `parseDocumentWithId` runs the same parser with the `iriExpansionBudget` guard. -/
 
 namespace Sabrina.OWL2.FunctionalSyntax
 
 open Sabrina.OWL2
 
-private inductive Token where
+/-! ### 1. Character Classes and Lexical Validators (W3C §§2.2–2.4, §13.1, E2) -/
+
+/-- W3C §2.2 whitespace: space (U+20), horizontal tab (U+9), LF (U+A), or CR (U+D). -/
+def isWSChar (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+/-- W3C §2.2 delimiters: `= ( ) < > @ ^`. -/
+def isDelimiterChar (c : Char) : Bool :=
+  c == '=' || c == '(' || c == ')' || c == '<' || c == '>' || c == '@' || c == '^'
+
+/-- W3C §2.3 XML 1.0 Fifth Edition `Char` production. -/
+def isXMLChar (c : Char) : Bool :=
+  let n := c.toNat
+  n == 0x9 || n == 0xA || n == 0xD ||
+  (0x20 <= n && n <= 0xD7FF) ||
+  (0xE000 <= n && n <= 0xFFFD) ||
+  (0x10000 <= n && n <= 0x10FFFF)
+
+/-- ASCII letter `[A-Za-z]`. -/
+def isAsciiAlpha (c : Char) : Bool :=
+  ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z')
+
+/-- ASCII digit `[0-9]`. -/
+def isAsciiDigit (c : Char) : Bool :=
+  '0' <= c && c <= '9'
+
+/-- ASCII alphanumeric `[A-Za-z0-9]`. -/
+def isAsciiAlphanum (c : Char) : Bool :=
+  isAsciiAlpha c || isAsciiDigit c
+
+/-- RFC 3987 scheme continuation character `ALPHA / DIGIT / "+" / "-" / "."`. -/
+def isSchemeContChar (c : Char) : Bool :=
+  isAsciiAlphanum c || c == '+' || c == '-' || c == '.'
+
+/-- RFC 3987 / XML `Char` permitted inside `<fullIRI>`. -/
+def isIRIChar (c : Char) : Bool :=
+  isXMLChar c && 0x20 < c.toNat &&
+  c != '<' && c != '>' && c != '"' && c != '{' && c != '}' &&
+  c != '|' && c != '\\' && c != '^' && c != '`'
+
+/-- Helper scanning `scheme ":" tail` for `isAbsoluteIRIChars`. -/
+def isAbsoluteIRIScheme : List Char → Bool
+  | [] => false
+  | ':' :: tail => tail.all isIRIChar
+  | c :: rest => isSchemeContChar c && isAbsoluteIRIScheme rest
+
+/-- W3C §2.4 absolute `<fullIRI>` check (`ALPHA *(ALPHA/DIGIT/"+"/"-"/".") ":" *IRIChar`). -/
+def isAbsoluteIRIChars : List Char → Bool
+  | [] => false
+  | c0 :: rest => isAsciiAlpha c0 && isAbsoluteIRIScheme rest
+
+/-- String wrapper for `isAbsoluteIRIChars`. -/
+def isAbsoluteIRI (s : String) : Bool :=
+  isAbsoluteIRIChars s.toList
+
+/-- SPARQL (2008) `[95] PN_CHARS_BASE`. -/
+def isPNCharsBase (c : Char) : Bool :=
+  let n := c.toNat
+  isAsciiAlpha c ||
+  (0x00C0 <= n && n <= 0x00D6) ||
+  (0x00D8 <= n && n <= 0x00F6) ||
+  (0x00F8 <= n && n <= 0x02FF) ||
+  (0x0370 <= n && n <= 0x037D) ||
+  (0x037F <= n && n <= 0x1FFF) ||
+  (0x200C <= n && n <= 0x200D) ||
+  (0x2070 <= n && n <= 0x218F) ||
+  (0x2C00 <= n && n <= 0x2FEF) ||
+  (0x3001 <= n && n <= 0xD7FF) ||
+  (0xF900 <= n && n <= 0xFDCF) ||
+  (0xFDF0 <= n && n <= 0xFFFD) ||
+  (0x10000 <= n && n <= 0xEFFFF)
+
+/-- SPARQL (2008) `[96] PN_CHARS_U`. -/
+def isPNCharsU (c : Char) : Bool :=
+  isPNCharsBase c || c == '_'
+
+/-- SPARQL (2008) `[98] PN_CHARS`. -/
+def isPNChars (c : Char) : Bool :=
+  let n := c.toNat
+  isPNCharsU c || c == '-' || isAsciiDigit c ||
+  n == 0x00B7 || (0x0300 <= n && n <= 0x036F) || (0x203F <= n && n <= 0x2040)
+
+/-- Helper scanning `((PN_CHARS | '.')* PN_CHARS)?` for `isPNPrefixChars`. -/
+def isPNPrefixTail : List Char → Bool
+  | [] => true
+  | [last] => isPNChars last
+  | c :: rest => (isPNChars c || c == '.') && isPNPrefixTail rest
+
+/-- SPARQL (2008) `[99] PN_PREFIX`. -/
+def isPNPrefixChars : List Char → Bool
+  | [] => false
+  | c0 :: rest => isPNCharsBase c0 && isPNPrefixTail rest
+
+/-- String wrapper for `isPNPrefixChars`. -/
+def isPNPrefix (s : String) : Bool :=
+  isPNPrefixChars s.toList
+
+/-- Extension E2 local-name character: XML `Char`, not WS, not delimiter, not `"`, not `#`. -/
+def isE2LocalChar (c : Char) : Bool :=
+  isXMLChar c && !isWSChar c && !isDelimiterChar c && c != '"' && c != '#'
+
+/-! #### 1.1 BCP 47 `langtag` Validator (RFC 5646 §2.1) -/
+
+/-- Split a character list on `'-'`. -/
+def splitHyphen : List Char → List (List Char)
+  | [] => [[]]
+  | '-' :: rest => [] :: splitHyphen rest
+  | c :: rest =>
+    match splitHyphen rest with
+    | [] => [[c]]
+    | p :: ps => (c :: p) :: ps
+
+/-- Check subtag length `lo ≤ len ≤ hi` and character predicate `p`. -/
+def isSubtag (p : Char → Bool) (lo hi : Nat) (cs : List Char) : Bool :=
+  lo <= cs.length && cs.length <= hi && cs.all p
+
+def isBCP47Script (s : List Char) : Bool := isSubtag isAsciiAlpha 4 4 s
+
+def isBCP47Region (s : List Char) : Bool :=
+  isSubtag isAsciiAlpha 2 2 s || isSubtag isAsciiDigit 3 3 s
+
+def isBCP47Variant : List Char → Bool
+  | [d, a, b, c] =>
+    isAsciiDigit d && isAsciiAlphanum a && isAsciiAlphanum b && isAsciiAlphanum c
+  | s => isSubtag isAsciiAlphanum 5 8 s
+
+def isBCP47Singleton : List Char → Bool
+  | [c] => isAsciiAlphanum c && c != 'x' && c != 'X'
+  | _ => false
+
+def parseBCP47Extlangs : Nat → List (List Char) → List (List Char)
+  | 0, parts => parts
+  | n + 1, p :: rest =>
+    if isSubtag isAsciiAlpha 3 3 p then parseBCP47Extlangs n rest else p :: rest
+  | _, [] => []
+
+def parseBCP47Variants : List (List Char) → List (List Char)
+  | p :: rest => if isBCP47Variant p then parseBCP47Variants rest else p :: rest
+  | [] => []
+
+def parseBCP47ExtBody : List (List Char) → List (List Char)
+  | p :: rest =>
+    if isSubtag isAsciiAlphanum 2 8 p then parseBCP47ExtBody rest else p :: rest
+  | [] => []
+
+private theorem parseBCP47ExtBody_length_le (ps : List (List Char)) :
+    (parseBCP47ExtBody ps).length ≤ ps.length := by
+  induction ps with
+  | nil => exact Nat.le_refl 0
+  | cons p rest ih =>
+    simp only [parseBCP47ExtBody]
+    split
+    · exact Nat.le_succ_of_le ih
+    · exact Nat.le_refl _
+
+def parseBCP47Extensions : List (List Char) → Option (List (List Char))
+  | p :: rest =>
+    if isBCP47Singleton p then
+      match rest with
+      | q :: rest' =>
+        if isSubtag isAsciiAlphanum 2 8 q then
+          have : (parseBCP47ExtBody rest').length < (p :: q :: rest').length := by
+            have h := parseBCP47ExtBody_length_le rest'
+            simp only [List.length_cons]; omega
+          parseBCP47Extensions (parseBCP47ExtBody rest')
+        else none
+      | [] => none
+    else some (p :: rest)
+  | [] => some []
+termination_by ps => ps.length
+
+def isBCP47PrivateUse : List (List Char) → Bool
+  | [] => true
+  | x :: q :: rest =>
+    (x == ['x'] || x == ['X']) &&
+    isSubtag isAsciiAlphanum 1 8 q &&
+    rest.all (isSubtag isAsciiAlphanum 1 8)
+  | [_] => false
+
+/-- RFC 5646 §2.1 `langtag` validator (W3C §2.3 `languageTag` after `'@'`). -/
+def isBCP47LangTagChars (cs : List Char) : Bool :=
+  match splitHyphen cs with
+  | [] => false
+  | primary :: rest =>
+    let afterLang? : Option (List (List Char)) :=
+      if isSubtag isAsciiAlpha 2 3 primary then
+        some (parseBCP47Extlangs 3 rest)
+      else if isSubtag isAsciiAlpha 4 8 primary then
+        some rest
+      else none
+    match afterLang? with
+    | none => false
+    | some r1 =>
+      let r2 := match r1 with
+        | p :: rest' => if isBCP47Script p then rest' else r1
+        | [] => []
+      let r3 := match r2 with
+        | p :: rest' => if isBCP47Region p then rest' else r2
+        | [] => []
+      let r4 := parseBCP47Variants r3
+      match parseBCP47Extensions r4 with
+      | none => false
+      | some r5 => isBCP47PrivateUse r5
+
+/-- String wrapper for `isBCP47LangTagChars`. -/
+def isBCP47LangTag (s : String) : Bool :=
+  isBCP47LangTagChars s.toList
+
+/-- ASCII lowercase conversion for case-insensitive BCP 47 grandfathered matching. -/
+def toAsciiLowerChar (c : Char) : Char :=
+  if 'A' <= c && c <= 'Z' then Char.ofNat (c.toNat + 32) else c
+
+/-- RFC 5646 §2.1 `grandfathered = irregular / regular` tags (ASCII lowercase). -/
+def bcp47Grandfathered : List String :=
+  [ "en-gb-oed", "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon",
+    "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu",
+    "sgn-be-fr", "sgn-be-nl", "sgn-ch-de",
+    "art-lojban", "cel-gaulish", "no-bok", "no-nyn", "zh-guoyu", "zh-hakka",
+    "zh-min", "zh-min-nan", "zh-xiang" ]
+
+/-- RFC 5646 §2.1 `grandfathered` validator (case-insensitive). -/
+def isBCP47GrandfatheredChars (cs : List Char) : Bool :=
+  let low := cs.map toAsciiLowerChar
+  bcp47Grandfathered.any (fun g => low == g.toList)
+
+/-- RFC 5646 §2.1 standalone `privateuse` validator (`x-1*8alphanum...`). -/
+def isBCP47StandalonePrivateUse (cs : List Char) : Bool :=
+  match splitHyphen cs with
+  | x :: q :: rest =>
+    (x == ['x'] || x == ['X']) &&
+    isSubtag isAsciiAlphanum 1 8 q &&
+    rest.all (isSubtag isAsciiAlphanum 1 8)
+  | _ => false
+
+/-- Extension E5: RFC 5646 §2.1 full `Language-Tag` (`langtag / privateuse / grandfathered`). -/
+def isBCP47LanguageTagChars (cs : List Char) : Bool :=
+  isBCP47LangTagChars cs || isBCP47StandalonePrivateUse cs || isBCP47GrandfatheredChars cs
+
+/-- String wrapper for `isBCP47LanguageTagChars`. -/
+def isBCP47LanguageTag (s : String) : Bool :=
+  isBCP47LanguageTagChars s.toList
+
+/-! ### 2. Tokens and Total Lexer (W3C §2.2 + E2) -/
+
+/-- Exact keyword set of W3C OWL 2 §13.1–§13.2 plus SABRINA's DL-Safe SWRL keywords. -/
+def isKeyword : String → Bool
+  | "Prefix" | "Ontology" | "Import"
+  | "Declaration" | "Class" | "Datatype" | "ObjectProperty" | "DataProperty"
+  | "AnnotationProperty" | "NamedIndividual"
+  | "Annotation" | "AnnotationAssertion" | "SubAnnotationPropertyOf"
+  | "AnnotationPropertyDomain" | "AnnotationPropertyRange"
+  | "ObjectInverseOf"
+  | "DataIntersectionOf" | "DataUnionOf" | "DataComplementOf" | "DataOneOf"
+  | "DatatypeRestriction"
+  | "ObjectIntersectionOf" | "ObjectUnionOf" | "ObjectComplementOf" | "ObjectOneOf"
+  | "ObjectSomeValuesFrom" | "ObjectAllValuesFrom" | "ObjectHasValue" | "ObjectHasSelf"
+  | "ObjectMinCardinality" | "ObjectMaxCardinality" | "ObjectExactCardinality"
+  | "DataSomeValuesFrom" | "DataAllValuesFrom" | "DataHasValue"
+  | "DataMinCardinality" | "DataMaxCardinality" | "DataExactCardinality"
+  | "SubClassOf" | "EquivalentClasses" | "DisjointClasses" | "DisjointUnion"
+  | "SubObjectPropertyOf" | "ObjectPropertyChain"
+  | "EquivalentObjectProperties" | "DisjointObjectProperties" | "InverseObjectProperties"
+  | "ObjectPropertyDomain" | "ObjectPropertyRange"
+  | "FunctionalObjectProperty" | "InverseFunctionalObjectProperty"
+  | "ReflexiveObjectProperty" | "IrreflexiveObjectProperty"
+  | "SymmetricObjectProperty" | "AsymmetricObjectProperty" | "TransitiveObjectProperty"
+  | "SubDataPropertyOf" | "EquivalentDataProperties" | "DisjointDataProperties"
+  | "DataPropertyDomain" | "DataPropertyRange" | "FunctionalDataProperty"
+  | "DatatypeDefinition" | "HasKey"
+  | "SameIndividual" | "DifferentIndividuals" | "ClassAssertion"
+  | "ObjectPropertyAssertion" | "NegativeObjectPropertyAssertion"
+  | "DataPropertyAssertion" | "NegativeDataPropertyAssertion"
+  | "DLSafeRule" | "Body" | "Head" | "Variable"
+  | "ClassAtom" | "DataRangeAtom" | "ObjectPropertyAtom" | "DataPropertyAtom"
+  | "SameIndividualAtom" | "DifferentIndividualsAtom" | "BuiltInAtom" => true
+  | _ => false
+
+/-- Regular terminal tokens emitted by `tokenize` (1-to-1 with `FunctionalSyntaxSpec.Terminal`). -/
+inductive Token where
   | lparen
   | rparen
   | eq
   | caret2
-  | atSign
-  | iri (val : String)
-  | str (val : String)
-  | ident (val : String)
-  deriving Repr, BEq
+  | keyword (k : String)
+  | nat (n : Nat)
+  | fullIRI (iri : IRI)
+  | prefixName (pfx : String)
+  | abbrevIRI (pfx loc : String)
+  | nodeID (lid : String)
+  | quotedStr (val : String)
+  | langTag (tag : String)
+  deriving DecidableEq, Repr
 
-private def isIdentChar (c : Char) : Bool :=
-  c.isAlphanum || c == '_' || c == '-' || c == ':' || c == '.' || c == '#' || c == '/' ||
-  c == '~' || c == '%' || (c.toNat ≥ 0x80 && !c.isWhitespace)
+/-- Convert a list of ASCII digit characters to a `Nat` (base 10). -/
+def digitsToNatGo (acc : Nat) : List Char → Nat
+  | [] => acc
+  | c :: rest => digitsToNatGo (acc * 10 + (c.toNat - '0'.toNat)) rest
 
-/-- W3C SPARQL/OWL 2 `PN_LOCAL_ESC` characters permitted after `\` inside prefixed names. -/
-private def isPnLocalEsc (c : Char) : Bool :=
-  c == '_' || c == '~' || c == '.' || c == '-' || c == '!' || c == '$' || c == '&' ||
-  c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
-  c == '=' || c == '/' || c == '?' || c == '#' || c == '@' || c == '%'
+def digitsToNat (cs : List Char) : Nat := digitsToNatGo 0 cs
 
-private def tokenize (input : String) : Except String (List Token) := Id.run do
-  let cs := input.toList.toArray
-  let n := cs.size
-  let mut i := 0
-  let mut toks : List Token := []
-  while i < n do
-    let c := cs[i]!
-    if c.isWhitespace then
-      i := i + 1
-    else if c == '#' then
-      while i < n && cs[i]! != '\n' do
-        i := i + 1
-    else if c == '(' then
-      toks := .lparen :: toks; i := i + 1
-    else if c == ')' then
-      toks := .rparen :: toks; i := i + 1
-    else if c == '=' then
-      toks := .eq :: toks; i := i + 1
-    else if c == '@' then
-      toks := .atSign :: toks; i := i + 1
-    else if c == '^' then
-      if i + 1 < n && cs[i + 1]! == '^' then
-        toks := .caret2 :: toks; i := i + 2
-      else
-        return .error "unexpected single '^' in Functional Syntax"
-    else if c == '<' then
-      i := i + 1
-      let mut buf : List Char := []
-      while i < n && cs[i]! != '>' do
-        let ch := cs[i]!
-        if ch.isWhitespace || ch == '<' then
-          return .error s!"invalid character '{ch}' inside <IRI>"
-        buf := ch :: buf; i := i + 1
-      if i >= n then return .error "unterminated <IRI>"
-      i := i + 1
-      toks := .iri (String.ofList buf.reverse) :: toks
-    else if c == '"' then
-      i := i + 1
-      let mut buf : List Char := []
-      let mut closed := false
-      while i < n do
-        let ch := cs[i]!
-        if ch == '\\' && i + 1 < n then
-          buf := cs[i + 1]! :: buf; i := i + 2
-        else if ch == '"' then
-          i := i + 1; closed := true; break
-        else
-          buf := ch :: buf; i := i + 1
-      if !closed then return .error "unterminated string literal"
-      toks := .str (String.ofList buf.reverse) :: toks
-    else if isIdentChar c then
-      let mut buf : List Char := []
-      while i < n do
-        let ch := cs[i]!
-        if ch == '\\' && i + 1 < n && isPnLocalEsc cs[i + 1]! then
-          buf := cs[i + 1]! :: buf; i := i + 2
-        else if isIdentChar ch then
-          buf := ch :: buf; i := i + 1
-        else
-          break
-      toks := .ident (String.ofList buf.reverse) :: toks
+def dropWhileWS : List Char → List Char
+  | [] => []
+  | c :: rest => if isWSChar c then dropWhileWS rest else c :: rest
+
+private theorem dropWhileWS_length_le (cs : List Char) : (dropWhileWS cs).length ≤ cs.length := by
+  induction cs with
+  | nil => exact Nat.le_refl 0
+  | cons c rest ih =>
+    simp only [dropWhileWS]
+    split
+    · exact Nat.le_succ_of_le ih
+    · exact Nat.le_refl _
+
+/-- Skip a `# ...` comment body stopping before `\n`, `\r`, or EOF; rejects non-XML chars. -/
+def skipCommentChars : List Char → Except String (List Char)
+  | [] => .ok []
+  | c :: rest =>
+    if c == '\n' || c == '\r' then .ok (c :: rest)
+    else if isXMLChar c then skipCommentChars rest
     else
-      return .error s!"unexpected character '{c}' in Functional Syntax"
-  return .ok toks.reverse
+      .error s!"invalid non-XML character U+{Nat.toDigits 16 c.toNat |> String.ofList} in comment"
+
+private theorem skipCommentChars_length_le {cs rem : List Char}
+    (h : skipCommentChars cs = .ok rem) : rem.length ≤ cs.length := by
+  induction cs with
+  | nil => simp [skipCommentChars] at h; subst h; exact Nat.le_refl 0
+  | cons c rest ih =>
+    simp only [skipCommentChars] at h
+    split at h
+    · injection h with heq; subst heq; exact Nat.le_refl _
+    · split at h
+      · exact Nat.le_succ_of_le (ih h)
+      · cases h
+
+/-- Scan `<IRI>` body after `<` until `>`, returning `(iriChars, restAfterGt)`. -/
+def scanIRIChars (acc : List Char) : List Char → Except String (List Char × List Char)
+  | [] => .error "unterminated <IRI>"
+  | c :: rest =>
+    if c == '>' then .ok (acc.reverse, rest)
+    else scanIRIChars (c :: acc) rest
+
+private theorem scanIRIChars_length_lt {acc cs iri rest : List Char}
+    (h : scanIRIChars acc cs = .ok (iri, rest)) : rest.length < cs.length := by
+  induction cs generalizing acc with
+  | nil => simp [scanIRIChars] at h
+  | cons c tl ih =>
+    simp only [scanIRIChars] at h
+    split at h
+    · injection h with h'; injection h' with _ hr; subst hr; simp
+    · exact Nat.lt_trans (ih h) (Nat.lt_succ_self _)
+
+/-- Scan `"..."` body after `"` until closing `"`. Only `\"` and `\\` escapes are allowed,
+    and every unescaped character must be an XML `Char` (W3C §2.3). -/
+def scanQuotedChars (acc : List Char) : List Char → Except String (List Char × List Char)
+  | [] => .error "unterminated string literal"
+  | c :: rest =>
+    if c == '"' then .ok (acc.reverse, rest)
+    else if c == '\\' then
+      match rest with
+      | d :: rest' =>
+        if d == '"' then scanQuotedChars ('"' :: acc) rest'
+        else if d == '\\' then scanQuotedChars ('\\' :: acc) rest'
+        else .error "invalid escape sequence in string literal (only \\\" and \\\\ are permitted)"
+      | [] => .error "invalid escape sequence in string literal (only \\\" and \\\\ are permitted)"
+    else if isXMLChar c then scanQuotedChars (c :: acc) rest
+    else .error "invalid non-XML character in string literal"
+
+private theorem scanQuotedChars_length_lt_aux (n : Nat) :
+    ∀ {acc cs val rest : List Char}, cs.length ≤ n →
+      scanQuotedChars acc cs = .ok (val, rest) → rest.length < cs.length := by
+  induction n with
+  | zero =>
+    intro acc cs val rest hlen h
+    cases cs with
+    | nil => simp [scanQuotedChars] at h
+    | cons _ _ => simp at hlen
+  | succ n ih =>
+    intro acc cs val rest hlen h
+    cases cs with
+    | nil => simp [scanQuotedChars] at h
+    | cons c tl =>
+      unfold scanQuotedChars at h
+      split at h
+      · injection h with h'; injection h' with _ hr; subst hr; simp
+      · split at h
+        · cases tl with
+          | nil => simp only at h; cases h
+          | cons d tl2 =>
+            dsimp only at h
+            split at h
+            · have := ih (by simp only [List.length_cons] at hlen; omega) h
+              simp only [List.length_cons]; omega
+            · split at h
+              · have := ih (by simp only [List.length_cons] at hlen; omega) h
+                simp only [List.length_cons]; omega
+              · cases h
+        · split at h
+          · exact Nat.lt_trans (ih (by simp only [List.length_cons] at hlen; omega) h)
+              (Nat.lt_succ_self _)
+          · cases h
+
+private theorem scanQuotedChars_length_lt {acc cs val rest : List Char}
+    (h : scanQuotedChars acc cs = .ok (val, rest)) : rest.length < cs.length :=
+  scanQuotedChars_length_lt_aux cs.length (Nat.le_refl _) h
+
+/-- Character permitted in a BCP 47 language tag (after `'@'`). -/
+def isLangTagChar (c : Char) : Bool :=
+  isAsciiAlphanum c || c == '-'
+
+/-- Span maximal run of `[A-Za-z0-9-]` characters. -/
+def spanLangChars (acc : List Char) : List Char → List Char × List Char
+  | [] => (acc.reverse, [])
+  | c :: rest => if isLangTagChar c then spanLangChars (c :: acc) rest else (acc.reverse, c :: rest)
+
+private theorem spanLangChars_length_le (acc cs : List Char) :
+    (spanLangChars acc cs).2.length ≤ cs.length := by
+  induction cs generalizing acc with
+  | nil => simp [spanLangChars]
+  | cons c rest ih =>
+    simp only [spanLangChars]
+    split
+    · exact Nat.le_succ_of_le (ih _)
+    · exact Nat.le_refl _
+
+/-- Span maximal run of Extension E2 local-name characters. -/
+def spanE2Chars (acc : List Char) : List Char → List Char × List Char
+  | [] => (acc.reverse, [])
+  | c :: rest => if isE2LocalChar c then spanE2Chars (c :: acc) rest else (acc.reverse, c :: rest)
+
+private theorem spanE2Chars_length_le (acc cs : List Char) :
+    (spanE2Chars acc cs).2.length ≤ cs.length := by
+  induction cs generalizing acc with
+  | nil => simp [spanE2Chars]
+  | cons c rest ih =>
+    simp only [spanE2Chars]
+    split
+    · exact Nat.le_succ_of_le (ih _)
+    · exact Nat.le_refl _
+
+/-- W3C §2.2 Step 6 boundary check after any token not ending with a delimiter. -/
+def isBoundaryHead : List Char → Bool
+  | [] => true
+  | c :: _ => isDelimiterChar c || isWSChar c || c == '#'
+
+/-- Split a word at its first `':'`, returning `(before, after)`. -/
+def splitFirstColon (acc : List Char) : List Char → Option (List Char × List Char)
+  | [] => none
+  | ':' :: rest => some (acc.reverse, rest)
+  | c :: rest => splitFirstColon (c :: acc) rest
+
+/-- Classify a nonempty maximal run of `isE2LocalChar` characters into a single `Token`. -/
+def classifyWord (w : List Char) : Except String Token :=
+  match splitFirstColon [] w with
+  | some (before, after) =>
+    if before == ['_'] then
+      if after.isEmpty then
+        .error "empty blank node label '_:' is not permitted"
+      else
+        .ok (.nodeID (String.ofList after))
+    else if before.isEmpty || isPNPrefixChars before then
+      if after.isEmpty then
+        .ok (.prefixName (String.ofList before))
+      else
+        .ok (.abbrevIRI (String.ofList before) (String.ofList after))
+    else
+      .error s!"invalid prefix name '{String.ofList before}:'"
+  | none =>
+    if w.all isAsciiDigit then
+      .ok (.nat (digitsToNat w))
+    else
+      let s := String.ofList w
+      if isKeyword s then .ok (.keyword s)
+      else .error s!"unexpected token '{s}' in Functional Syntax"
+
+/-- Total tail-recursive W3C §2.2 + E2 tokenizer over `List Char`. -/
+def tokenizeCharsGo (cs : List Char) (acc : List Token) : Except String (List Token) :=
+  match cs with
+  | [] => .ok acc.reverse
+  | c :: rest =>
+    if isWSChar c then
+      have : (dropWhileWS rest).length < (c :: rest).length := by
+        have h := dropWhileWS_length_le rest; simp only [List.length_cons]; omega
+      tokenizeCharsGo (dropWhileWS rest) acc
+    else if c == '#' then
+      match hc : skipCommentChars rest with
+      | .error e => .error e
+      | .ok rest' =>
+        have : rest'.length < (c :: rest).length := by
+          have h := skipCommentChars_length_le hc; simp only [List.length_cons]; omega
+        tokenizeCharsGo rest' acc
+    else if c == '(' then tokenizeCharsGo rest (.lparen :: acc)
+    else if c == ')' then tokenizeCharsGo rest (.rparen :: acc)
+    else if c == '=' then tokenizeCharsGo rest (.eq :: acc)
+    else if c == '^' then
+      match rest with
+      | '^' :: rest' => tokenizeCharsGo rest' (.caret2 :: acc)
+      | _ => .error "unexpected single '^' in Functional Syntax"
+    else if c == '<' then
+      match hiri : scanIRIChars [] rest with
+      | .error e => .error e
+      | .ok (iriChars, rest') =>
+        if isAbsoluteIRIChars iriChars then
+          have : rest'.length < (c :: rest).length := by
+            have h := scanIRIChars_length_lt hiri; simp only [List.length_cons]; omega
+          tokenizeCharsGo rest' (.fullIRI (String.ofList iriChars) :: acc)
+        else
+          .error s!"invalid or relative <IRI>: <{String.ofList iriChars}>"
+    else if c == '"' then
+      match hq : scanQuotedChars [] rest with
+      | .error e => .error e
+      | .ok (valChars, rest') =>
+        if isBoundaryHead rest' then
+          have : rest'.length < (c :: rest).length := by
+            have h := scanQuotedChars_length_lt hq; simp only [List.length_cons]; omega
+          tokenizeCharsGo rest' (.quotedStr (String.ofList valChars) :: acc)
+        else
+          .error "missing whitespace or delimiter after string literal"
+    else if c == '@' then
+      let pair := spanLangChars [] rest
+      if pair.1.isEmpty then
+        .error "invalid language tag after '@' (no whitespace allowed after '@')"
+      else if !isBCP47LanguageTagChars pair.1 then
+        .error s!"invalid BCP 47 language tag '@{String.ofList pair.1}'"
+      else if !isBoundaryHead pair.2 then
+        .error s!"missing whitespace or delimiter after language tag '@{String.ofList pair.1}'"
+      else
+        have : (spanLangChars [] rest).2.length < (c :: rest).length := by
+          have h := spanLangChars_length_le [] rest; simp only [List.length_cons]; omega
+        tokenizeCharsGo pair.2 (.langTag (String.ofList pair.1) :: acc)
+    else if isE2LocalChar c then
+      let pair := spanE2Chars [c] rest
+      if !isBoundaryHead pair.2 then
+        .error s!"missing whitespace or delimiter after '{String.ofList pair.1}'"
+      else
+        match classifyWord pair.1 with
+        | .error e => .error e
+        | .ok tok =>
+          have : (spanE2Chars [c] rest).2.length < (c :: rest).length := by
+            have h := spanE2Chars_length_le [c] rest; simp only [List.length_cons]; omega
+          tokenizeCharsGo pair.2 (tok :: acc)
+    else
+      .error s!"unexpected character '{c}' in Functional Syntax"
+termination_by cs.length
+
+/-- Tokenize a Functional-Style Syntax string under W3C §2.2 + E2. -/
+def tokenize (input : String) : Except String (List Token) :=
+  tokenizeCharsGo input.toList []
+
+/-! ### 3. Prefix State and Expansion Budget -/
 
 abbrev PrefixMap := List (String × String)
 
-private def defaultPrefixes : PrefixMap := [
+/-- W3C §2.4 Table 2 standard prefix bindings. -/
+def defaultPrefixes : PrefixMap := [
   ("owl", "http://www.w3.org/2002/07/owl#"),
   ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
   ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
@@ -118,266 +588,758 @@ def iriExpansionBudget (docSize : Nat) : Nat := max (10 * docSize) 10000000
 def iriExpansionError : String :=
   "IRI expansion exceeds the limit (10 times the document, at least 10 MB): refusing a likely expansion attack (a long prefix, namespace or base used by many names)"
 
-private structure ParseState where
-  tokens : List Token
+/-- Prefix-expansion state threaded through the total recursive-descent parser.
+    When `iriBudget = none` (`parseDocumentUnbounded`), expansion is completely unbounded. -/
+structure ExpandState where
   prefixes : PrefixMap := defaultPrefixes
-  /-- The prefixes, for lookup in constant time (a document may declare thousands); a prefix
-      missing here is looked up in `prefixes`. -/
-  prefixIndex : Std.HashMap String IRI := {}
-  /-- Prefixed names already expanded, so that every use of one shares a single string (a long
-      prefix used n times would otherwise cost n copies of it). Cleared by `Prefix(...)`. -/
+  prefixIndex : Std.HashMap String IRI := Std.HashMap.ofList defaultPrefixes.reverse
   expanded : Std.HashMap String IRI := {}
-  /-- Bytes of expanded names still allowed (`iriExpansionBudget`). -/
-  iriBudget : Nat := iriExpansionBudget 0
-  docId : String := "doc:0"
+  iriBudget : Option Nat := none
 
-private abbrev Parser (α : Type) := StateT ParseState (Except String) α
+def ExpandState.ofPrefixes (prefixes : PrefixMap) (budget : Option Nat) : ExpandState :=
+  { prefixes := prefixes
+    prefixIndex := Std.HashMap.ofList prefixes.reverse
+    expanded := {}
+    iriBudget := budget }
 
-private def peek : Parser (Option Token) := do
-  return (← get).tokens.head?
+def ExpandState.lookupPrefix (st : ExpandState) (pfx : String) : Option IRI :=
+  st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx
 
-private def nextTok : Parser Token := do
-  let st ← get
-  match st.tokens with
-  | [] => throw "unexpected end of Functional Syntax input"
-  | t :: rest => set { st with tokens := rest }; return t
+/-- Extension E1: add `pfx := iri`, shadowing any previous binding (including standard
+    prefixes); clears the expansion cache so subsequent lookups see the new IRI. -/
+def ExpandState.addPrefix (st : ExpandState) (pfx : String) (iri : IRI) : ExpandState :=
+  { st with
+    prefixes := (pfx, iri) :: st.prefixes
+    prefixIndex := st.prefixIndex.insert pfx iri
+    expanded := {} }
 
-private def expectLParen : Parser Unit := do
-  match ← nextTok with
-  | .lparen => return ()
-  | t => throw s!"expected '(', got {repr t}"
-
-private def expectRParen : Parser Unit := do
-  match ← nextTok with
-  | .rparen => return ()
-  | t => throw s!"expected ')', got {repr t}"
-
-private def splitPrefix (s : String) : Option (String × String) :=
-  let rec go (acc : List Char) : List Char → Option (String × String)
-    | [] => none
-    | ':' :: rest => some (String.ofList acc.reverse, String.ofList rest)
-    | c :: rest => go (c :: acc) rest
-  go [] s.toList
-
-private def expandIRI (s : String) : Parser IRI := do
-  let st ← get
-  if let some iri := st.expanded.get? s then return iri
-  match splitPrefix s with
-  | some (pfx, loc) =>
-    match st.prefixIndex.get? pfx <|> st.prefixes.lookup pfx with
+def expandIRI (pfx loc : String) (st : ExpandState) : Except String (IRI × ExpandState) :=
+  let key := pfx ++ ":" ++ loc
+  if let some iri := st.expanded.get? key then .ok (iri, st)
+  else
+    match st.lookupPrefix pfx with
     | some base =>
       let iri := base ++ loc
-      let k := iri.utf8ByteSize
-      if k > st.iriBudget then throw iriExpansionError
-      set { st with expanded := st.expanded.insert s iri, iriBudget := st.iriBudget - k }
-      return iri
-    | none => throw s!"undeclared prefix '{pfx}:' in '{s}'"
-  | none => throw s!"expected <IRI> or prefixed name, got '{s}'"
+      match st.iriBudget with
+      | none => .ok (iri, { st with expanded := st.expanded.insert key iri })
+      | some budget =>
+        let k := iri.utf8ByteSize
+        if k > budget then .error iriExpansionError
+        else .ok (iri, { st with
+          expanded := st.expanded.insert key iri
+          iriBudget := some (budget - k) })
+    | none => .error s!"undeclared prefix '{pfx}:' in '{key}'"
 
-private def parseIRI : Parser IRI := do
-  match ← nextTok with
-  | .iri s => return s
-  | .ident s => expandIRI s
-  | t => throw s!"expected IRI, got {repr t}"
+/-! ### 4. Total Phrase-Structure Parser (W3C §§3–10, §13 + E1–E4) -/
 
-private def parseIndividual : Parser Individual := do
-  match ← nextTok with
-  | .iri s => return .named s
-  | .ident s =>
-    if s.startsWith "_:" then
-      let doc := (← get).docId
-      return .anonymous doc (String.ofList (s.toList.drop 2))
-    else
-      return .named (← expandIRI s)
-  | t => throw s!"expected individual, got {repr t}"
+private theorem except_bind_ok {α β : Type} {x : Except String α} {f : α → Except String β}
+    {y : β} (h : (x >>= f) = .ok y) : ∃ a, x = .ok a ∧ f a = .ok y := by
+  cases x with
+  | error e => simp [bind, Except.bind] at h
+  | ok a => exact ⟨a, rfl, h⟩
 
-private def parseNat : Parser Nat := do
-  match ← nextTok with
-  | .ident s =>
-    match s.toNat? with
-    | some n => return n
-    | none => throw s!"expected nonnegative integer, got '{s}'"
-  | t => throw s!"expected nonnegative integer, got {repr t}"
+/-- W3C §2.4 + E2: `IRI := fullIRI | abbreviatedIRI | prefixName` (empty local name). -/
+def parseIRI (ts : List Token) (st : ExpandState) :
+    Except String (IRI × List Token × ExpandState) :=
+  match ts with
+  | .fullIRI s :: rest => .ok (s, rest, st)
+  | .abbrevIRI pfx loc :: rest => do
+    let (iri, st') ← expandIRI pfx loc st
+    .ok (iri, rest, st')
+  | .prefixName pfx :: rest => do
+    let (iri, st') ← expandIRI pfx "" st
+    .ok (iri, rest, st')
+  | t :: _ => .error s!"expected IRI, got {repr t}"
+  | [] => .error "unexpected end of Functional Syntax input (expected IRI)"
 
-private def parseLiteral : Parser Literal := do
-  match ← nextTok with
-  | .str raw =>
-    match ← peek with
-    | some .caret2 =>
-      let _ ← nextTok
-      let dt ← parseIRI
-      return ⟨raw, dt⟩
-    | some .atSign =>
-      let _ ← nextTok
-      match ← nextTok with
-      | .ident lang =>
-        return ⟨s!"{raw}@{lang}", "http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral"⟩
-      | t => throw s!"expected language tag after '@', got {repr t}"
-    | _ => return ⟨raw, "http://www.w3.org/2001/XMLSchema#string"⟩
-  | t => throw s!"expected string literal, got {repr t}"
+private theorem parseIRI_length_lt {ts rem : List Token} {st st' : ExpandState} {iri : IRI}
+    (h : parseIRI ts st = .ok (iri, rem, st')) : rem.length < ts.length := by
+  cases ts with
+  | nil => simp [parseIRI] at h
+  | cons t rest =>
+    cases t <;> simp only [parseIRI] at h
+    all_goals try cases h
+    · simp
+    · obtain ⟨⟨_, _⟩, _, h⟩ := except_bind_ok h
+      injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
+    · obtain ⟨⟨_, _⟩, _, h⟩ := except_bind_ok h
+      injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
 
-private def parseObjProp : Parser ObjectProperty := do
-  match ← peek with
-  | some (.ident "ObjectInverseOf") =>
-    let _ ← nextTok
-    expectLParen
-    let r ← parseIRI
-    expectRParen
-    return .inverse r
-  | _ => return .named (← parseIRI)
+def parseIndividual (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (Individual × List Token × ExpandState) :=
+  match ts with
+  | .nodeID lid :: rest => .ok (.anonymous docId lid, rest, st)
+  | _ => do
+    let (iri, rest, st') ← parseIRI ts st
+    .ok (.named iri, rest, st')
 
-private partial def skipBalanced : Parser Unit := do
-  expectLParen
-  let mut depth := 1
-  while depth > 0 do
-    match ← nextTok with
-    | .lparen => depth := depth + 1
-    | .rparen => depth := depth - 1
-    | _ => pure ()
+private theorem parseIndividual_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {ind : Individual}
+    (h : parseIndividual docId ts st = .ok (ind, rem, st')) : rem.length < ts.length := by
+  unfold parseIndividual at h
+  split at h
+  · injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseIRI_length_lt hp
 
-private partial def skipAnnotations : Parser Unit := do
-  while (← peek) == some (.ident "Annotation") do
-    let _ ← nextTok
-    skipBalanced
+def parseLiteral (ts : List Token) (st : ExpandState) :
+    Except String (Literal × List Token × ExpandState) :=
+  match ts with
+  | .quotedStr raw :: .caret2 :: rest => do
+    let (dt, rem, st') ← parseIRI rest st
+    .ok (⟨raw, dt⟩, rem, st')
+  | .quotedStr raw :: .langTag tag :: rest =>
+    .ok (⟨raw ++ "@" ++ tag, "http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral"⟩, rest, st)
+  | .quotedStr raw :: rest =>
+    .ok (⟨raw, "http://www.w3.org/2001/XMLSchema#string"⟩, rest, st)
+  | t :: _ => .error s!"expected string literal, got {repr t}"
+  | [] => .error "unexpected end of Functional Syntax input (expected literal)"
 
-private partial def parseManyUntilRParen {α : Type} (p : Parser α) : Parser (List α) := do
-  let mut acc : List α := []
-  while (← peek) != some .rparen do
-    acc := (← p) :: acc
-  expectRParen
-  return acc.reverse
+private theorem parseLiteral_length_lt {ts rem : List Token} {st st' : ExpandState} {l : Literal}
+    (h : parseLiteral ts st = .ok (l, rem, st')) : rem.length < ts.length := by
+  unfold parseLiteral at h
+  split at h
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    have := parseIRI_length_lt hp; simp only [List.length_cons]; omega
+  · injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    simp only [List.length_cons]; omega
+  · injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
+  · cases h
+  · cases h
 
-private def foldDataIntersect : List DataRange → DataRange
-  | [] => .datatype literalDatatype
-  | [d] => d
-  | d :: ds => .intersection d (foldDataIntersect ds)
+def parseObjProp (ts : List Token) (st : ExpandState) :
+    Except String (ObjectProperty × List Token × ExpandState) :=
+  match ts with
+  | .keyword "ObjectInverseOf" :: .lparen :: rest => do
+    let (r, rem, st') ← parseIRI rest st
+    match rem with
+    | .rparen :: rem' => .ok (.inverse r, rem', st')
+    | t :: _ => .error s!"expected ')' after ObjectInverseOf, got {repr t}"
+    | [] => .error "unexpected end of input (expected ')' after ObjectInverseOf)"
+  | .keyword "ObjectInverseOf" :: _ => .error "expected '(' after ObjectInverseOf"
+  | _ => do
+    let (r, rem, st') ← parseIRI ts st
+    .ok (.named r, rem, st')
 
-private def foldDataUnite : List DataRange → DataRange
-  | [] => .complement (.datatype literalDatatype)
-  | [d] => d
-  | d :: ds => .union d (foldDataUnite ds)
+private theorem parseObjProp_length_lt {ts rem : List Token} {st st' : ExpandState}
+    {r : ObjectProperty} (h : parseObjProp ts st = .ok (r, rem, st')) : rem.length < ts.length := by
+  unfold parseObjProp at h
+  split at h
+  · obtain ⟨⟨_, rem1, _⟩, hp, h⟩ := except_bind_ok h
+    cases rem1 with
+    | nil => cases h
+    | cons t rem' =>
+      cases t <;> simp only at h
+      all_goals try cases h
+      have hlt := parseIRI_length_lt hp
+      simp only [List.length_cons] at hlt ⊢; omega
+  · cases h
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseIRI_length_lt hp
 
-private def foldClassIntersect : List ClassExpr → ClassExpr
-  | [] => .named thing
-  | [c] => c
-  | c :: cs => .intersection c (foldClassIntersect cs)
+/-- Extension E3: skip a balanced sequence of terminals until the matching `')'` at `depth = 0`,
+    leaving that closing `')'` at the head of the returned stream. -/
+def skipBalancedLoop (depth : Nat) : List Token → Except String (List Token)
+  | [] => .error "unterminated Annotation(...)"
+  | .rparen :: rest =>
+    if depth == 0 then .ok (.rparen :: rest)
+    else skipBalancedLoop (depth - 1) rest
+  | .lparen :: rest => skipBalancedLoop (depth + 1) rest
+  | _ :: rest => skipBalancedLoop depth rest
 
-private def foldClassUnite : List ClassExpr → ClassExpr
-  | [] => .named nothing
-  | [c] => c
-  | c :: cs => .union c (foldClassUnite cs)
+private theorem skipBalancedLoop_length_le {depth : Nat} {ts rem : List Token}
+    (h : skipBalancedLoop depth ts = .ok rem) : rem.length ≤ ts.length := by
+  induction ts generalizing depth with
+  | nil => simp [skipBalancedLoop] at h
+  | cons t rest ih =>
+    cases t <;> simp only [skipBalancedLoop] at h
+    · exact Nat.le_succ_of_le (ih h)
+    · split at h
+      · injection h with heq; subst heq; exact Nat.le_refl _
+      · exact Nat.le_succ_of_le (ih h)
+    all_goals exact Nat.le_succ_of_le (ih h)
 
-private partial def parseDataRange : Parser DataRange := do
-  match ← peek with
-  | some (.ident "DataIntersectionOf") =>
-    let _ ← nextTok; expectLParen
-    let ds ← parseManyUntilRParen parseDataRange
-    return foldDataIntersect ds
-  | some (.ident "DataUnionOf") =>
-    let _ ← nextTok; expectLParen
-    let ds ← parseManyUntilRParen parseDataRange
-    return foldDataUnite ds
-  | some (.ident "DataComplementOf") =>
-    let _ ← nextTok; expectLParen
-    let d ← parseDataRange; expectRParen
-    return .complement d
-  | some (.ident "DataOneOf") =>
-    let _ ← nextTok; expectLParen
-    let ls ← parseManyUntilRParen parseLiteral
-    return .oneOf ls
-  | some (.ident "DatatypeRestriction") =>
-    let _ ← nextTok; expectLParen
-    let dt ← parseIRI
-    let fs ← parseManyUntilRParen do
-      let f ← parseIRI
-      let b ← parseLiteral
-      return ⟨f, b⟩
-    return .restriction dt fs
-  | _ => return .datatype (← parseIRI)
+/-- Skip one `Annotation '(' <balanced> ')'` block (expecting `'('` at head). -/
+def skipBalanced (ts : List Token) : Except String (List Token) :=
+  match ts with
+  | .lparen :: rest =>
+    match skipBalancedLoop 0 rest with
+    | .ok (.rparen :: rem) => .ok rem
+    | .ok _ => .error "unterminated Annotation(...)"
+    | .error e => .error e
+  | t :: _ => .error s!"expected '(' after Annotation, got {repr t}"
+  | [] => .error "unexpected end of input (expected '(' after Annotation)"
 
-private partial def parseClassExpr : Parser ClassExpr := do
-  match ← peek with
-  | some (.ident "ObjectIntersectionOf") =>
-    let _ ← nextTok; expectLParen
-    let cs ← parseManyUntilRParen parseClassExpr
-    return foldClassIntersect cs
-  | some (.ident "ObjectUnionOf") =>
-    let _ ← nextTok; expectLParen
-    let cs ← parseManyUntilRParen parseClassExpr
-    return foldClassUnite cs
-  | some (.ident "ObjectComplementOf") =>
-    let _ ← nextTok; expectLParen
-    let c ← parseClassExpr; expectRParen
-    return .complement c
-  | some (.ident "ObjectOneOf") =>
-    let _ ← nextTok; expectLParen
-    let inds ← parseManyUntilRParen parseIndividual
-    return .oneOf inds
-  | some (.ident "ObjectSomeValuesFrom") =>
-    let _ ← nextTok; expectLParen
-    let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-    return .objectSome r c
-  | some (.ident "ObjectAllValuesFrom") =>
-    let _ ← nextTok; expectLParen
-    let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-    return .objectAll r c
-  | some (.ident "ObjectHasValue") =>
-    let _ ← nextTok; expectLParen
-    let r ← parseObjProp; let a ← parseIndividual; expectRParen
-    return .objectValue r a
-  | some (.ident "ObjectHasSelf") =>
-    let _ ← nextTok; expectLParen
-    let r ← parseObjProp; expectRParen
-    return .objectSelf r
-  | some (.ident "ObjectMinCardinality") =>
-    let _ ← nextTok; expectLParen
-    let n ← parseNat; let r ← parseObjProp
-    let c ← if (← peek) == some .rparen then pure (.named thing) else parseClassExpr
-    expectRParen
-    return .objectMin n r c
-  | some (.ident "ObjectMaxCardinality") =>
-    let _ ← nextTok; expectLParen
-    let n ← parseNat; let r ← parseObjProp
-    let c ← if (← peek) == some .rparen then pure (.named thing) else parseClassExpr
-    expectRParen
-    return .objectMax n r c
-  | some (.ident "ObjectExactCardinality") =>
-    let _ ← nextTok; expectLParen
-    let n ← parseNat; let r ← parseObjProp
-    let c ← if (← peek) == some .rparen then pure (.named thing) else parseClassExpr
-    expectRParen
-    return .objectExact n r c
-  | some (.ident "DataSomeValuesFrom") =>
-    let _ ← nextTok; expectLParen
-    let dp ← parseIRI; let d ← parseDataRange; expectRParen
-    return .dataSome dp d
-  | some (.ident "DataAllValuesFrom") =>
-    let _ ← nextTok; expectLParen
-    let dp ← parseIRI; let d ← parseDataRange; expectRParen
-    return .dataAll dp d
-  | some (.ident "DataHasValue") =>
-    let _ ← nextTok; expectLParen
-    let dp ← parseIRI; let l ← parseLiteral; expectRParen
-    return .dataValue dp l
-  | some (.ident "DataMinCardinality") =>
-    let _ ← nextTok; expectLParen
-    let n ← parseNat; let dp ← parseIRI
-    let d ← if (← peek) == some .rparen then pure (.datatype literalDatatype) else parseDataRange
-    expectRParen
-    return .dataMin n dp d
-  | some (.ident "DataMaxCardinality") =>
-    let _ ← nextTok; expectLParen
-    let n ← parseNat; let dp ← parseIRI
-    let d ← if (← peek) == some .rparen then pure (.datatype literalDatatype) else parseDataRange
-    expectRParen
-    return .dataMax n dp d
-  | some (.ident "DataExactCardinality") =>
-    let _ ← nextTok; expectLParen
-    let n ← parseNat; let dp ← parseIRI
-    let d ← if (← peek) == some .rparen then pure (.datatype literalDatatype) else parseDataRange
-    expectRParen
-    return .dataExact n dp d
-  | _ => return .named (← parseIRI)
+private theorem skipBalanced_length_lt {ts rem : List Token}
+    (h : skipBalanced ts = .ok rem) : rem.length < ts.length := by
+  cases ts with
+  | nil => simp [skipBalanced] at h
+  | cons t rest =>
+    cases t <;> simp only [skipBalanced] at h
+    · cases hs : skipBalancedLoop 0 rest with
+      | error e => simp [hs] at h
+      | ok r =>
+        cases r with
+        | nil => simp [hs] at h
+        | cons t2 rem' =>
+          cases t2 <;> simp [hs] at h
+          subst h
+          have hle := skipBalancedLoop_length_le hs
+          simp only [List.length_cons] at hle ⊢; omega
+    all_goals cases h
+
+/-- Extension E3: skip zero or more `Annotation(...)` blocks (tail-recursive). -/
+def skipAnnotations (ts : List Token) : Except String (List Token) :=
+  match ts with
+  | .keyword "Annotation" :: rest =>
+    match hs : skipBalanced rest with
+    | .error e => .error e
+    | .ok rem =>
+      have : rem.length < (Token.keyword "Annotation" :: rest).length := by
+        have hlt := skipBalanced_length_lt hs
+        simp only [List.length_cons]; omega
+      skipAnnotations rem
+  | _ => .ok ts
+termination_by ts.length
+
+private theorem skipAnnotations_length_le_aux (n : Nat) :
+    ∀ {ts rem : List Token},
+      ts.length ≤ n → skipAnnotations ts = .ok rem → rem.length ≤ ts.length := by
+  induction n with
+  | zero =>
+    intro ts rem hlen h
+    cases ts with
+    | nil => simp [skipAnnotations] at h; subst h; exact Nat.le_refl 0
+    | cons _ _ => simp at hlen
+  | succ n ih =>
+    intro ts rem hlen h
+    unfold skipAnnotations at h
+    split at h
+    · rename_i rest
+      split at h
+      · cases h
+      · rename_i rem1 hs
+        have hlt := skipBalanced_length_lt hs
+        have hle := ih (by simp only [List.length_cons] at hlen; omega) h
+        simp only [List.length_cons]; omega
+    · injection h with heq; subst heq; exact Nat.le_refl _
+
+private theorem skipAnnotations_length_le {ts rem : List Token}
+    (h : skipAnnotations ts = .ok rem) : rem.length ≤ ts.length :=
+  skipAnnotations_length_le_aux ts.length (Nat.le_refl _) h
+
+/-- Generic tail-recursive combinator parsing zero or more items until `')'`, consuming `')'`. -/
+def parseManyUntilRParen {α : Type}
+    (p : List Token → ExpandState → Except String (α × List Token × ExpandState))
+    (hdec : ∀ ts st a rem st', p ts st = .ok (a, rem, st') → rem.length < ts.length)
+    (acc : List α) (ts : List Token) (st : ExpandState) :
+    Except String (List α × List Token × ExpandState) :=
+  match ts with
+  | .rparen :: rest => .ok (acc.reverse, rest, st)
+  | ts' =>
+    match hp : p ts' st with
+    | .error e => .error e
+    | .ok (x, rem, st') =>
+      have : rem.length < ts'.length := hdec ts' st x rem st' hp
+      parseManyUntilRParen p hdec (x :: acc) rem st'
+termination_by ts.length
+
+private theorem parseManyUntilRParen_length_lt_aux {α : Type}
+    {p : List Token → ExpandState → Except String (α × List Token × ExpandState)}
+    {hdec : ∀ ts st a rem st', p ts st = .ok (a, rem, st') → rem.length < ts.length}
+    (n : Nat) :
+    ∀ {acc xs : List α} {ts rem : List Token} {st st' : ExpandState},
+      ts.length ≤ n → parseManyUntilRParen p hdec acc ts st = .ok (xs, rem, st') →
+      rem.length < ts.length := by
+  induction n with
+  | zero =>
+    intro acc xs ts rem st st' hlen h
+    cases ts with
+    | nil =>
+      unfold parseManyUntilRParen at h
+      split at h
+      · cases h
+      · rename_i x rem1 st1 hp
+        have := hdec [] st x rem1 st1 hp; simp at this
+    | cons _ _ => simp at hlen
+  | succ n ih =>
+    intro acc xs ts rem st st' hlen h
+    unfold parseManyUntilRParen at h
+    split at h
+    · injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
+    · split at h
+      · cases h
+      · rename_i x rem1 st1 hp
+        have hlt := hdec _ st x rem1 st1 hp
+        exact Nat.lt_trans (ih (by omega) h) hlt
+
+private theorem parseManyUntilRParen_length_lt {α : Type}
+    {p : List Token → ExpandState → Except String (α × List Token × ExpandState)}
+    {hdec : ∀ ts st a rem st', p ts st = .ok (a, rem, st') → rem.length < ts.length}
+    {acc xs : List α} {ts rem : List Token} {st st' : ExpandState}
+    (h : parseManyUntilRParen p hdec acc ts st = .ok (xs, rem, st')) : rem.length < ts.length :=
+  parseManyUntilRParen_length_lt_aux ts.length (Nat.le_refl _) h
+
+/-- Fold n-ary `DataIntersectionOf` (n ≥ 2) right-associatively into binary AST nodes. -/
+def foldDataIntersection (d1 d2 : DataRange) : List DataRange → DataRange
+  | [] => .intersection d1 d2
+  | d3 :: rest => .intersection d1 (foldDataIntersection d2 d3 rest)
+
+/-- Fold n-ary `DataUnionOf` (n ≥ 2) right-associatively into binary AST nodes. -/
+def foldDataUnion (d1 d2 : DataRange) : List DataRange → DataRange
+  | [] => .union d1 d2
+  | d3 :: rest => .union d1 (foldDataUnion d2 d3 rest)
+
+/-- Fold n-ary `ObjectIntersectionOf` (n ≥ 2) right-associatively into binary AST nodes. -/
+def foldClassIntersection (c1 c2 : ClassExpr) : List ClassExpr → ClassExpr
+  | [] => .intersection c1 c2
+  | c3 :: rest => .intersection c1 (foldClassIntersection c2 c3 rest)
+
+/-- Fold n-ary `ObjectUnionOf` (n ≥ 2) right-associatively into binary AST nodes. -/
+def foldClassUnion (c1 c2 : ClassExpr) : List ClassExpr → ClassExpr
+  | [] => .union c1 c2
+  | c3 :: rest => .union c1 (foldClassUnion c2 c3 rest)
+
+def parseFacetPair (ts : List Token) (st : ExpandState) :
+    Except String (Facet × List Token × ExpandState) := do
+  let (f, rem1, st1) ← parseIRI ts st
+  let (b, rem2, st2) ← parseLiteral rem1 st1
+  .ok (⟨f, b⟩, rem2, st2)
+
+private theorem parseFacetPair_length_lt {ts rem : List Token} {st st' : ExpandState} {f : Facet}
+    (h : parseFacetPair ts st = .ok (f, rem, st')) : rem.length < ts.length := by
+  obtain ⟨⟨_, rem1, st1⟩, h1, h⟩ := except_bind_ok h
+  obtain ⟨⟨_, rem2, st2⟩, h2, h⟩ := except_bind_ok h
+  injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+  exact Nat.lt_trans (parseLiteral_length_lt h2) (parseIRI_length_lt h1)
+
+mutual
+  /-- Total W3C §7 `DataRange` parser enforcing minimum arities (Item D #10). -/
+  def parseDataRangeCore (ts : List Token) (st : ExpandState) :
+      Except String (DataRange × { rem : List Token // rem.length < ts.length } × ExpandState) :=
+    match ts with
+    | .keyword "DataIntersectionOf" :: .lparen :: rest =>
+      match parseDataRangeCore rest st with
+      | .error e => .error e
+      | .ok (d1, ⟨rem1, h1⟩, st1) =>
+        match parseDataRangeCore rem1 st1 with
+        | .error e => .error e
+        | .ok (d2, ⟨rem2, h2⟩, st2) =>
+          match parseDataRangesLoop (rest.length + 2) [] rem2 (by omega) st2 with
+          | .error e => .error e
+          | .ok (ds, ⟨rem3, h3⟩, st3) =>
+            .ok (foldDataIntersection d1 d2 ds, ⟨rem3, by simp only [List.length_cons]; omega⟩, st3)
+    | .keyword "DataIntersectionOf" :: _ => .error "expected '(' after DataIntersectionOf"
+    | .keyword "DataUnionOf" :: .lparen :: rest =>
+      match parseDataRangeCore rest st with
+      | .error e => .error e
+      | .ok (d1, ⟨rem1, h1⟩, st1) =>
+        match parseDataRangeCore rem1 st1 with
+        | .error e => .error e
+        | .ok (d2, ⟨rem2, h2⟩, st2) =>
+          match parseDataRangesLoop (rest.length + 2) [] rem2 (by omega) st2 with
+          | .error e => .error e
+          | .ok (ds, ⟨rem3, h3⟩, st3) =>
+            .ok (foldDataUnion d1 d2 ds, ⟨rem3, by simp only [List.length_cons]; omega⟩, st3)
+    | .keyword "DataUnionOf" :: _ => .error "expected '(' after DataUnionOf"
+    | .keyword "DataComplementOf" :: .lparen :: rest =>
+      match parseDataRangeCore rest st with
+      | .error e => .error e
+      | .ok (d, ⟨rem1, h1⟩, st1) =>
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.complement d, ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | t :: _, _ => .error s!"expected ')' after DataComplementOf, got {repr t}"
+        | [], _ => .error "unexpected end of input (expected ')' after DataComplementOf)"
+    | .keyword "DataComplementOf" :: _ => .error "expected '(' after DataComplementOf"
+    | .keyword "DataOneOf" :: .lparen :: rest =>
+      match hl1 : parseLiteral rest st with
+      | .error e => .error e
+      | .ok (l1, rem1, st1) =>
+        match hm : parseManyUntilRParen parseLiteral (fun _ _ _ _ _ => parseLiteral_length_lt)
+            [] rem1 st1 with
+        | .error e => .error e
+        | .ok (ls, rem2, st2) =>
+          have hlt : rem2.length < (Token.keyword "DataOneOf" :: .lparen :: rest).length := by
+            have h1 := parseLiteral_length_lt hl1
+            have h2 := parseManyUntilRParen_length_lt hm
+            simp only [List.length_cons]; omega
+          .ok (.oneOf (l1 :: ls), ⟨rem2, hlt⟩, st2)
+    | .keyword "DataOneOf" :: _ => .error "expected '(' after DataOneOf"
+    | .keyword "DatatypeRestriction" :: .lparen :: rest =>
+      match hdt : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dt, rem1, st1) =>
+        match hf1 : parseFacetPair rem1 st1 with
+        | .error e => .error e
+        | .ok (f1, rem2, st2) =>
+          match hm : parseManyUntilRParen parseFacetPair (fun _ _ _ _ _ => parseFacetPair_length_lt)
+              [] rem2 st2 with
+          | .error e => .error e
+          | .ok (fs, rem3, st3) =>
+            have hlt : rem3.length <
+                (Token.keyword "DatatypeRestriction" :: .lparen :: rest).length := by
+              have h1 := parseIRI_length_lt hdt
+              have h2 := parseFacetPair_length_lt hf1
+              have h3 := parseManyUntilRParen_length_lt hm
+              simp only [List.length_cons]; omega
+            .ok (.restriction dt (f1 :: fs), ⟨rem3, hlt⟩, st3)
+    | .keyword "DatatypeRestriction" :: _ => .error "expected '(' after DatatypeRestriction"
+    | ts' =>
+      match hi : parseIRI ts' st with
+      | .error e => .error e
+      | .ok (dt, rem, st') => .ok (.datatype dt, ⟨rem, parseIRI_length_lt hi⟩, st')
+  termination_by (ts.length, 0)
+
+  /-- Tail-recursive loop reading zero or more `DataRange`s until `')'` (consuming `')'`). -/
+  def parseDataRangesLoop (bound : Nat) (acc : List DataRange) (ts : List Token)
+      (hb : ts.length ≤ bound) (st : ExpandState) :
+      Except String (List DataRange × { rem : List Token // rem.length < bound } × ExpandState) :=
+    match ts, hb with
+    | .rparen :: rest, hb =>
+      .ok (acc.reverse, ⟨rest, by simp only [List.length_cons] at hb; omega⟩, st)
+    | ts, hb =>
+      match parseDataRangeCore ts st with
+      | .error e => .error e
+      | .ok (d, ⟨rem, hlt⟩, st') =>
+        parseDataRangesLoop bound (d :: acc) rem (by omega) st'
+  termination_by (ts.length, 1)
+end
+
+def parseDataRange (ts : List Token) (st : ExpandState) :
+    Except String (DataRange × List Token × ExpandState) :=
+  match parseDataRangeCore ts st with
+  | .error e => .error e
+  | .ok (d, ⟨rem, _⟩, st') => .ok (d, rem, st')
+
+private theorem parseDataRange_length_lt {ts rem : List Token} {st st' : ExpandState}
+    {d : DataRange} (h : parseDataRange ts st = .ok (d, rem, st')) : rem.length < ts.length := by
+  simp only [parseDataRange] at h
+  cases hc : parseDataRangeCore ts st with
+  | error e => simp [hc] at h
+  | ok res =>
+    obtain ⟨d', ⟨rem', hlt⟩, st1⟩ := res
+    simp [hc] at h
+    rcases h with ⟨_, rfl, _⟩
+    exact hlt
+
+mutual
+  /-- Total W3C §8 `ClassExpression` parser enforcing minimum arities (Item D #10). -/
+  def parseClassExprCore (docId : String) (ts : List Token) (st : ExpandState) :
+      Except String (ClassExpr × { rem : List Token // rem.length < ts.length } × ExpandState) :=
+    match ts with
+    | .keyword "ObjectIntersectionOf" :: .lparen :: rest =>
+      match parseClassExprCore docId rest st with
+      | .error e => .error e
+      | .ok (c1, ⟨rem1, h1⟩, st1) =>
+        match parseClassExprCore docId rem1 st1 with
+        | .error e => .error e
+        | .ok (c2, ⟨rem2, h2⟩, st2) =>
+          match parseClassExprsLoop docId (rest.length + 2) [] rem2 (by omega) st2 with
+          | .error e => .error e
+          | .ok (cs, ⟨rem3, h3⟩, st3) =>
+            .ok (foldClassIntersection c1 c2 cs,
+              ⟨rem3, by simp only [List.length_cons]; omega⟩, st3)
+    | .keyword "ObjectIntersectionOf" :: _ => .error "expected '(' after ObjectIntersectionOf"
+    | .keyword "ObjectUnionOf" :: .lparen :: rest =>
+      match parseClassExprCore docId rest st with
+      | .error e => .error e
+      | .ok (c1, ⟨rem1, h1⟩, st1) =>
+        match parseClassExprCore docId rem1 st1 with
+        | .error e => .error e
+        | .ok (c2, ⟨rem2, h2⟩, st2) =>
+          match parseClassExprsLoop docId (rest.length + 2) [] rem2 (by omega) st2 with
+          | .error e => .error e
+          | .ok (cs, ⟨rem3, h3⟩, st3) =>
+            .ok (foldClassUnion c1 c2 cs, ⟨rem3, by simp only [List.length_cons]; omega⟩, st3)
+    | .keyword "ObjectUnionOf" :: _ => .error "expected '(' after ObjectUnionOf"
+    | .keyword "ObjectComplementOf" :: .lparen :: rest =>
+      match parseClassExprCore docId rest st with
+      | .error e => .error e
+      | .ok (c, ⟨rem1, h1⟩, st1) =>
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.complement c, ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | t :: _, _ => .error s!"expected ')' after ObjectComplementOf, got {repr t}"
+        | [], _ => .error "unexpected end of input (expected ')' after ObjectComplementOf)"
+    | .keyword "ObjectComplementOf" :: _ => .error "expected '(' after ObjectComplementOf"
+    | .keyword "ObjectOneOf" :: .lparen :: rest =>
+      match ha1 : parseIndividual docId rest st with
+      | .error e => .error e
+      | .ok (a1, rem1, st1) =>
+        match hm : parseManyUntilRParen (parseIndividual docId)
+            (fun _ _ _ _ _ => parseIndividual_length_lt) [] rem1 st1 with
+        | .error e => .error e
+        | .ok (inds, rem2, st2) =>
+          have hlt : rem2.length < (Token.keyword "ObjectOneOf" :: .lparen :: rest).length := by
+            have h1 := parseIndividual_length_lt ha1
+            have h2 := parseManyUntilRParen_length_lt hm
+            simp only [List.length_cons]; omega
+          .ok (.oneOf (a1 :: inds), ⟨rem2, hlt⟩, st2)
+    | .keyword "ObjectOneOf" :: _ => .error "expected '(' after ObjectOneOf"
+    | .keyword "ObjectSomeValuesFrom" :: .lparen :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseObjProp_length_lt hr
+        match parseClassExprCore docId rem1 st1 with
+        | .error e => .error e
+        | .ok (c, ⟨rem2, h2⟩, st2) =>
+          match rem2, h2 with
+          | .rparen :: rem3, h2 =>
+            .ok (.objectSome r c, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+          | t :: _, _ => .error s!"expected ')' after ObjectSomeValuesFrom, got {repr t}"
+          | [], _ => .error "unexpected end of input (expected ')' after ObjectSomeValuesFrom)"
+    | .keyword "ObjectSomeValuesFrom" :: _ => .error "expected '(' after ObjectSomeValuesFrom"
+    | .keyword "ObjectAllValuesFrom" :: .lparen :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseObjProp_length_lt hr
+        match parseClassExprCore docId rem1 st1 with
+        | .error e => .error e
+        | .ok (c, ⟨rem2, h2⟩, st2) =>
+          match rem2, h2 with
+          | .rparen :: rem3, h2 =>
+            .ok (.objectAll r c, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+          | t :: _, _ => .error s!"expected ')' after ObjectAllValuesFrom, got {repr t}"
+          | [], _ => .error "unexpected end of input (expected ')' after ObjectAllValuesFrom)"
+    | .keyword "ObjectAllValuesFrom" :: _ => .error "expected '(' after ObjectAllValuesFrom"
+    | .keyword "ObjectHasValue" :: .lparen :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        match ha : parseIndividual docId rem1 st1 with
+        | .error e => .error e
+        | .ok (a, rem2, st2) =>
+          have h1 := parseObjProp_length_lt hr
+          have h2 := parseIndividual_length_lt ha
+          match rem2, h2 with
+          | .rparen :: rem3, h2 =>
+            .ok (.objectValue r a, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+          | t :: _, _ => .error s!"expected ')' after ObjectHasValue, got {repr t}"
+          | [], _ => .error "unexpected end of input (expected ')' after ObjectHasValue)"
+    | .keyword "ObjectHasValue" :: _ => .error "expected '(' after ObjectHasValue"
+    | .keyword "ObjectHasSelf" :: .lparen :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        have h1 := parseObjProp_length_lt hr
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.objectSelf r, ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | t :: _, _ => .error s!"expected ')' after ObjectHasSelf, got {repr t}"
+        | [], _ => .error "unexpected end of input (expected ')' after ObjectHasSelf)"
+    | .keyword "ObjectHasSelf" :: _ => .error "expected '(' after ObjectHasSelf"
+    | .keyword "ObjectMinCardinality" :: .lparen :: .nat n :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseObjProp_length_lt hr
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.objectMin n r (.named thing),
+            ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | rem1, h1 =>
+          match parseClassExprCore docId rem1 st1 with
+          | .error e => .error e
+          | .ok (c, ⟨rem2, h2⟩, st2) =>
+            match rem2, h2 with
+            | .rparen :: rem3, h2 =>
+              .ok (.objectMin n r c, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+            | t :: _, _ => .error s!"expected ')' after ObjectMinCardinality, got {repr t}"
+            | [], _ => .error "unexpected end of input (expected ')' after ObjectMinCardinality)"
+    | .keyword "ObjectMinCardinality" :: _ =>
+      .error "expected '( <nonNegativeInteger>' after ObjectMinCardinality"
+    | .keyword "ObjectMaxCardinality" :: .lparen :: .nat n :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseObjProp_length_lt hr
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.objectMax n r (.named thing),
+            ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | rem1, h1 =>
+          match parseClassExprCore docId rem1 st1 with
+          | .error e => .error e
+          | .ok (c, ⟨rem2, h2⟩, st2) =>
+            match rem2, h2 with
+            | .rparen :: rem3, h2 =>
+              .ok (.objectMax n r c, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+            | t :: _, _ => .error s!"expected ')' after ObjectMaxCardinality, got {repr t}"
+            | [], _ => .error "unexpected end of input (expected ')' after ObjectMaxCardinality)"
+    | .keyword "ObjectMaxCardinality" :: _ =>
+      .error "expected '( <nonNegativeInteger>' after ObjectMaxCardinality"
+    | .keyword "ObjectExactCardinality" :: .lparen :: .nat n :: rest =>
+      match hr : parseObjProp rest st with
+      | .error e => .error e
+      | .ok (r, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseObjProp_length_lt hr
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.objectExact n r (.named thing),
+            ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | rem1, h1 =>
+          match parseClassExprCore docId rem1 st1 with
+          | .error e => .error e
+          | .ok (c, ⟨rem2, h2⟩, st2) =>
+            match rem2, h2 with
+            | .rparen :: rem3, h2 =>
+              .ok (.objectExact n r c, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+            | t :: _, _ => .error s!"expected ')' after ObjectExactCardinality, got {repr t}"
+            | [], _ => .error "unexpected end of input (expected ')' after ObjectExactCardinality)"
+    | .keyword "ObjectExactCardinality" :: _ =>
+      .error "expected '( <nonNegativeInteger>' after ObjectExactCardinality"
+    | .keyword "DataSomeValuesFrom" :: .lparen :: rest =>
+      match hp : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dp, rem1, st1) =>
+        match hd : parseDataRange rem1 st1 with
+        | .error e => .error e
+        | .ok (d, rem2, st2) =>
+          have h1 := parseIRI_length_lt hp
+          have h2 := parseDataRange_length_lt hd
+          match rem2, h2 with
+          | .rparen :: rem3, h2 =>
+            .ok (.dataSome dp d, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+          | t :: _, _ => .error s!"expected ')' after DataSomeValuesFrom, got {repr t}"
+          | [], _ => .error "unexpected end of input (expected ')' after DataSomeValuesFrom)"
+    | .keyword "DataSomeValuesFrom" :: _ => .error "expected '(' after DataSomeValuesFrom"
+    | .keyword "DataAllValuesFrom" :: .lparen :: rest =>
+      match hp : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dp, rem1, st1) =>
+        match hd : parseDataRange rem1 st1 with
+        | .error e => .error e
+        | .ok (d, rem2, st2) =>
+          have h1 := parseIRI_length_lt hp
+          have h2 := parseDataRange_length_lt hd
+          match rem2, h2 with
+          | .rparen :: rem3, h2 =>
+            .ok (.dataAll dp d, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+          | t :: _, _ => .error s!"expected ')' after DataAllValuesFrom, got {repr t}"
+          | [], _ => .error "unexpected end of input (expected ')' after DataAllValuesFrom)"
+    | .keyword "DataAllValuesFrom" :: _ => .error "expected '(' after DataAllValuesFrom"
+    | .keyword "DataHasValue" :: .lparen :: rest =>
+      match hp : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dp, rem1, st1) =>
+        match hl : parseLiteral rem1 st1 with
+        | .error e => .error e
+        | .ok (l, rem2, st2) =>
+          have h1 := parseIRI_length_lt hp
+          have h2 := parseLiteral_length_lt hl
+          match rem2, h2 with
+          | .rparen :: rem3, h2 =>
+            .ok (.dataValue dp l, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+          | t :: _, _ => .error s!"expected ')' after DataHasValue, got {repr t}"
+          | [], _ => .error "unexpected end of input (expected ')' after DataHasValue)"
+    | .keyword "DataHasValue" :: _ => .error "expected '(' after DataHasValue"
+    | .keyword "DataMinCardinality" :: .lparen :: .nat n :: rest =>
+      match hp : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dp, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseIRI_length_lt hp
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.dataMin n dp (.datatype literalDatatype),
+            ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | rem1, h1 =>
+          match hd : parseDataRange rem1 st1 with
+          | .error e => .error e
+          | .ok (d, rem2, st2) =>
+            have h2 := parseDataRange_length_lt hd
+            match rem2, h2 with
+            | .rparen :: rem3, h2 =>
+              .ok (.dataMin n dp d, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+            | t :: _, _ => .error s!"expected ')' after DataMinCardinality, got {repr t}"
+            | [], _ => .error "unexpected end of input (expected ')' after DataMinCardinality)"
+    | .keyword "DataMinCardinality" :: _ =>
+      .error "expected '( <nonNegativeInteger>' after DataMinCardinality"
+    | .keyword "DataMaxCardinality" :: .lparen :: .nat n :: rest =>
+      match hp : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dp, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseIRI_length_lt hp
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.dataMax n dp (.datatype literalDatatype),
+            ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | rem1, h1 =>
+          match hd : parseDataRange rem1 st1 with
+          | .error e => .error e
+          | .ok (d, rem2, st2) =>
+            have h2 := parseDataRange_length_lt hd
+            match rem2, h2 with
+            | .rparen :: rem3, h2 =>
+              .ok (.dataMax n dp d, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+            | t :: _, _ => .error s!"expected ')' after DataMaxCardinality, got {repr t}"
+            | [], _ => .error "unexpected end of input (expected ')' after DataMaxCardinality)"
+    | .keyword "DataMaxCardinality" :: _ =>
+      .error "expected '( <nonNegativeInteger>' after DataMaxCardinality"
+    | .keyword "DataExactCardinality" :: .lparen :: .nat n :: rest =>
+      match hp : parseIRI rest st with
+      | .error e => .error e
+      | .ok (dp, rem1, st1) =>
+        have h1 : rem1.length < rest.length := parseIRI_length_lt hp
+        match rem1, h1 with
+        | .rparen :: rem2, h1 =>
+          .ok (.dataExact n dp (.datatype literalDatatype),
+            ⟨rem2, by simp only [List.length_cons] at h1 ⊢; omega⟩, st1)
+        | rem1, h1 =>
+          match hd : parseDataRange rem1 st1 with
+          | .error e => .error e
+          | .ok (d, rem2, st2) =>
+            have h2 := parseDataRange_length_lt hd
+            match rem2, h2 with
+            | .rparen :: rem3, h2 =>
+              .ok (.dataExact n dp d, ⟨rem3, by simp only [List.length_cons] at h2 ⊢; omega⟩, st2)
+            | t :: _, _ => .error s!"expected ')' after DataExactCardinality, got {repr t}"
+            | [], _ => .error "unexpected end of input (expected ')' after DataExactCardinality)"
+    | .keyword "DataExactCardinality" :: _ =>
+      .error "expected '( <nonNegativeInteger>' after DataExactCardinality"
+    | ts' =>
+      match hi : parseIRI ts' st with
+      | .error e => .error e
+      | .ok (c, rem, st') => .ok (.named c, ⟨rem, parseIRI_length_lt hi⟩, st')
+  termination_by (ts.length, 0)
+
+  /-- Tail-recursive loop reading zero or more `ClassExpr`s until `')'` (consuming `')'`). -/
+  def parseClassExprsLoop (docId : String) (bound : Nat) (acc : List ClassExpr) (ts : List Token)
+      (hb : ts.length ≤ bound) (st : ExpandState) :
+      Except String (List ClassExpr × { rem : List Token // rem.length < bound } × ExpandState) :=
+    match ts, hb with
+    | .rparen :: rest, hb =>
+      .ok (acc.reverse, ⟨rest, by simp only [List.length_cons] at hb; omega⟩, st)
+    | ts, hb =>
+      match parseClassExprCore docId ts st with
+      | .error e => .error e
+      | .ok (c, ⟨rem, hlt⟩, st') =>
+        parseClassExprsLoop docId bound (c :: acc) rem (by omega) st'
+  termination_by (ts.length, 1)
+end
+
+def parseClassExpr (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (ClassExpr × List Token × ExpandState) :=
+  match parseClassExprCore docId ts st with
+  | .error e => .error e
+  | .ok (c, ⟨rem, _⟩, st') => .ok (c, rem, st')
+
+private theorem parseClassExpr_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {c : ClassExpr}
+    (h : parseClassExpr docId ts st = .ok (c, rem, st')) : rem.length < ts.length := by
+  simp only [parseClassExpr] at h
+  cases hc : parseClassExprCore docId ts st with
+  | error e => simp [hc] at h
+  | ok res =>
+    obtain ⟨c', ⟨rem', hlt⟩, st1⟩ := res
+    simp [hc] at h
+    rcases h with ⟨_, rfl, _⟩
+    exact hlt
 
 /-- W3C OWL 2 §5 entity declaration kinds. -/
 inductive EntityKind where
@@ -417,351 +1379,794 @@ inductive AnnotationAxiom where
   | range (prop rng : IRI)
   deriving DecidableEq, Repr
 
-private def parseAnnotationSubject : Parser AnnotationSubject := do
-  match ← nextTok with
-  | .iri s => return .iri s
-  | .ident s =>
-    if s.startsWith "_:" then
-      let doc := (← get).docId
-      return .anonymous doc (String.ofList (s.toList.drop 2))
-    else
-      return .iri (← expandIRI s)
-  | t => throw s!"expected annotation subject (IRI or anonymous individual), got {repr t}"
+def parseAnnotationSubject (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (AnnotationSubject × List Token × ExpandState) :=
+  match ts with
+  | .nodeID lid :: rest => .ok (.anonymous docId lid, rest, st)
+  | _ => do
+    let (v, rem, st') ← parseIRI ts st
+    .ok (.iri v, rem, st')
 
-private def parseAnnotationValue : Parser AnnotationValue := do
-  match ← peek with
-  | some (.str _) => return .literal (← parseLiteral)
-  | _ =>
-    match ← nextTok with
-    | .iri s => return .iri s
-    | .ident s =>
-      if s.startsWith "_:" then
-        let doc := (← get).docId
-        return .anonymous doc (String.ofList (s.toList.drop 2))
-      else
-        return .iri (← expandIRI s)
-    | t => throw s!"expected annotation value (IRI, anonymous individual, or literal), got {repr t}"
+private theorem parseAnnotationSubject_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {s : AnnotationSubject}
+    (h : parseAnnotationSubject docId ts st = .ok (s, rem, st')) : rem.length < ts.length := by
+  unfold parseAnnotationSubject at h
+  split at h
+  · injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseIRI_length_lt hp
 
-private def parseEntityDecl : Parser EntityDecl := do
-  expectLParen; skipAnnotations
-  let kind ← match ← nextTok with
-    | .ident "Class" => pure EntityKind.cls
-    | .ident "Datatype" => pure EntityKind.datatype
-    | .ident "ObjectProperty" => pure EntityKind.objectProperty
-    | .ident "DataProperty" => pure EntityKind.dataProperty
-    | .ident "AnnotationProperty" => pure EntityKind.annotationProperty
-    | .ident "NamedIndividual" => pure EntityKind.namedIndividual
-    | t => throw s!"expected entity declaration kind (Class, Datatype, ObjectProperty, DataProperty, AnnotationProperty, NamedIndividual), got {repr t}"
-  expectLParen
-  let iri ← parseIRI
-  expectRParen
-  expectRParen
-  return ⟨kind, iri⟩
+def parseAnnotationValue (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (AnnotationValue × List Token × ExpandState) :=
+  match ts with
+  | .nodeID lid :: rest => .ok (.anonymous docId lid, rest, st)
+  | .quotedStr _ :: _ => do
+    let (l, rem, st') ← parseLiteral ts st
+    .ok (.literal l, rem, st')
+  | _ => do
+    let (v, rem, st') ← parseIRI ts st
+    .ok (.iri v, rem, st')
 
-private def parseSWRLIArg : Parser SWRL.IArg := do
-  match ← peek with
-  | some (.ident "Variable") =>
-    let _ ← nextTok; expectLParen
-    let v ← parseIRI
-    expectRParen
-    return .var v
-  | _ => return .ind (← parseIndividual)
+private theorem parseAnnotationValue_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {v : AnnotationValue}
+    (h : parseAnnotationValue docId ts st = .ok (v, rem, st')) : rem.length < ts.length := by
+  unfold parseAnnotationValue at h
+  split at h
+  · injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr; simp
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseLiteral_length_lt hp
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseIRI_length_lt hp
 
-private def parseSWRLDArg : Parser SWRL.DArg := do
-  match ← peek with
-  | some (.ident "Variable") =>
-    let _ ← nextTok; expectLParen
-    let v ← parseIRI
-    expectRParen
-    return .var v
-  | _ => return .lit (← parseLiteral)
+def entityKindOfKeyword : String → Option EntityKind
+  | "Class" => some .cls
+  | "Datatype" => some .datatype
+  | "ObjectProperty" => some .objectProperty
+  | "DataProperty" => some .dataProperty
+  | "AnnotationProperty" => some .annotationProperty
+  | "NamedIndividual" => some .namedIndividual
+  | _ => none
 
-private def parseSWRLAtom : Parser SWRL.SWRLAtom := do
-  match ← nextTok with
-  | .ident "ClassAtom" =>
-    expectLParen
-    let c ← parseClassExpr
-    let a ← parseSWRLIArg
-    expectRParen
-    return .classAtom c a
-  | .ident "DataRangeAtom" =>
-    expectLParen
-    let dr ← parseDataRange
-    let a ← parseSWRLDArg
-    expectRParen
-    return .dataRangeAtom dr a
-  | .ident "ObjectPropertyAtom" =>
-    expectLParen
-    let r ← parseObjProp
-    let a1 ← parseSWRLIArg
-    let a2 ← parseSWRLIArg
-    expectRParen
-    return .objectPropertyAtom r a1 a2
-  | .ident "DataPropertyAtom" =>
-    expectLParen
-    let p ← parseIRI
-    let a1 ← parseSWRLIArg
-    let a2 ← parseSWRLDArg
-    expectRParen
-    return .dataPropertyAtom p a1 a2
-  | .ident "SameIndividualAtom" =>
-    expectLParen
-    let a1 ← parseSWRLIArg
-    let a2 ← parseSWRLIArg
-    expectRParen
-    return .sameIndividualAtom a1 a2
-  | .ident "DifferentIndividualsAtom" =>
-    expectLParen
-    let a1 ← parseSWRLIArg
-    let a2 ← parseSWRLIArg
-    expectRParen
-    return .differentIndividualsAtom a1 a2
-  | .ident "BuiltInAtom" =>
-    expectLParen
-    let b ← parseIRI
-    let args ← parseManyUntilRParen parseSWRLDArg
-    return .builtinAtom b args
-  | .ident kw => throw s!"unsupported SWRL atom keyword: {kw}"
-  | t => throw s!"expected SWRL atom keyword, got {repr t}"
+def parseEntity (ts : List Token) (st : ExpandState) :
+    Except String (EntityDecl × List Token × ExpandState) :=
+  match ts with
+  | .keyword k :: .lparen :: rest =>
+    match entityKindOfKeyword k with
+    | none => .error s!"expected entity kind in Declaration, got '{k}'"
+    | some kind => do
+      let (iri, rem1, st1) ← parseIRI rest st
+      match rem1 with
+      | .rparen :: rem2 => .ok (⟨kind, iri⟩, rem2, st1)
+      | t :: _ => .error s!"expected ')' after {k}(...), got {repr t}"
+      | [] => .error s!"unexpected end of input (expected ')' after {k})"
+  | t :: _ => .error s!"expected entity declaration kind, got {repr t}"
+  | [] => .error "unexpected end of input (expected entity declaration kind)"
 
-private def parseSWRLRule : Parser SWRL.SWRLRule := do
-  expectLParen; skipAnnotations
-  match ← nextTok with
-  | .ident "Body" => pure ()
-  | t => throw s!"expected 'Body' in DLSafeRule, got {repr t}"
-  expectLParen
-  let body ← parseManyUntilRParen parseSWRLAtom
-  match ← nextTok with
-  | .ident "Head" => pure ()
-  | t => throw s!"expected 'Head' in DLSafeRule, got {repr t}"
-  expectLParen
-  let head ← parseManyUntilRParen parseSWRLAtom
-  expectRParen
-  return { body, head }
+private theorem parseEntity_length_lt {ts rem : List Token} {st st' : ExpandState}
+    {d : EntityDecl} (h : parseEntity ts st = .ok (d, rem, st')) : rem.length < ts.length := by
+  unfold parseEntity at h
+  split at h
+  · split at h
+    · cases h
+    · obtain ⟨⟨_, rem1, _⟩, hp, h⟩ := except_bind_ok h
+      cases rem1 with
+      | nil => cases h
+      | cons t rem2 =>
+        cases t <;> simp only at h
+        all_goals try cases h
+        have hlt := parseIRI_length_lt hp
+        simp only [List.length_cons] at hlt ⊢; omega
+  · cases h
+  · cases h
 
-private inductive ParsedItem where
-  | logical (ax : Axiom)
+def parseSWRLIArg (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (SWRL.IArg × List Token × ExpandState) :=
+  match ts with
+  | .keyword "Variable" :: .lparen :: rest => do
+    let (v, rem1, st1) ← parseIRI rest st
+    match rem1 with
+    | .rparen :: rem2 => .ok (.var v, rem2, st1)
+    | t :: _ => .error s!"expected ')' after Variable, got {repr t}"
+    | [] => .error "unexpected end of input (expected ')' after Variable)"
+  | .keyword "Variable" :: _ => .error "expected '(' after Variable"
+  | _ => do
+    let (a, rem, st') ← parseIndividual docId ts st
+    .ok (.ind a, rem, st')
+
+private theorem parseSWRLIArg_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {a : SWRL.IArg}
+    (h : parseSWRLIArg docId ts st = .ok (a, rem, st')) : rem.length < ts.length := by
+  unfold parseSWRLIArg at h
+  split at h
+  · obtain ⟨⟨_, rem1, _⟩, hp, h⟩ := except_bind_ok h
+    cases rem1 with
+    | nil => cases h
+    | cons t rem2 =>
+      cases t <;> simp at h
+      rcases h with ⟨_, rfl, _⟩
+      have hlt := parseIRI_length_lt hp
+      simp only [List.length_cons] at hlt ⊢; omega
+  · cases h
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseIndividual_length_lt hp
+
+def parseSWRLDArg (ts : List Token) (st : ExpandState) :
+    Except String (SWRL.DArg × List Token × ExpandState) :=
+  match ts with
+  | .keyword "Variable" :: .lparen :: rest => do
+    let (v, rem1, st1) ← parseIRI rest st
+    match rem1 with
+    | .rparen :: rem2 => .ok (.var v, rem2, st1)
+    | t :: _ => .error s!"expected ')' after Variable, got {repr t}"
+    | [] => .error "unexpected end of input (expected ')' after Variable)"
+  | .keyword "Variable" :: _ => .error "expected '(' after Variable"
+  | _ => do
+    let (l, rem, st') ← parseLiteral ts st
+    .ok (.lit l, rem, st')
+
+private theorem parseSWRLDArg_length_lt {ts rem : List Token} {st st' : ExpandState}
+    {a : SWRL.DArg} (h : parseSWRLDArg ts st = .ok (a, rem, st')) : rem.length < ts.length := by
+  unfold parseSWRLDArg at h
+  split at h
+  · obtain ⟨⟨_, rem1, _⟩, hp, h⟩ := except_bind_ok h
+    cases rem1 with
+    | nil => cases h
+    | cons t rem2 =>
+      cases t <;> simp at h
+      rcases h with ⟨_, rfl, _⟩
+      have hlt := parseIRI_length_lt hp
+      simp only [List.length_cons] at hlt ⊢; omega
+  · cases h
+  · obtain ⟨⟨_, _, _⟩, hp, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    exact parseLiteral_length_lt hp
+
+def expectRParenTok (ctx : String) : List Token → Except String (List Token)
+  | .rparen :: rest => .ok rest
+  | t :: _ => .error s!"expected ')' after {ctx}, got {repr t}"
+  | [] => .error s!"unexpected end of input (expected ')' after {ctx})"
+
+private theorem expectRParenTok_length_lt {ctx : String} {ts rem : List Token}
+    (h : expectRParenTok ctx ts = .ok rem) : rem.length < ts.length := by
+  cases ts with
+  | nil => simp [expectRParenTok] at h
+  | cons t rest =>
+    cases t <;> simp [expectRParenTok] at h
+    subst h; simp
+
+def parseSWRLAtom (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (SWRL.SWRLAtom × List Token × ExpandState) :=
+  match ts with
+  | .keyword "ClassAtom" :: .lparen :: rest => do
+    let (c, rem1, st1) ← parseClassExpr docId rest st
+    let (a, rem2, st2) ← parseSWRLIArg docId rem1 st1
+    let rem3 ← expectRParenTok "ClassAtom" rem2
+    .ok (.classAtom c a, rem3, st2)
+  | .keyword "DataRangeAtom" :: .lparen :: rest => do
+    let (dr, rem1, st1) ← parseDataRange rest st
+    let (a, rem2, st2) ← parseSWRLDArg rem1 st1
+    let rem3 ← expectRParenTok "DataRangeAtom" rem2
+    .ok (.dataRangeAtom dr a, rem3, st2)
+  | .keyword "ObjectPropertyAtom" :: .lparen :: rest => do
+    let (r, rem1, st1) ← parseObjProp rest st
+    let (a1, rem2, st2) ← parseSWRLIArg docId rem1 st1
+    let (a2, rem3, st3) ← parseSWRLIArg docId rem2 st2
+    let rem4 ← expectRParenTok "ObjectPropertyAtom" rem3
+    .ok (.objectPropertyAtom r a1 a2, rem4, st3)
+  | .keyword "DataPropertyAtom" :: .lparen :: rest => do
+    let (p, rem1, st1) ← parseIRI rest st
+    let (a1, rem2, st2) ← parseSWRLIArg docId rem1 st1
+    let (a2, rem3, st3) ← parseSWRLDArg rem2 st2
+    let rem4 ← expectRParenTok "DataPropertyAtom" rem3
+    .ok (.dataPropertyAtom p a1 a2, rem4, st3)
+  | .keyword "SameIndividualAtom" :: .lparen :: rest => do
+    let (a1, rem1, st1) ← parseSWRLIArg docId rest st
+    let (a2, rem2, st2) ← parseSWRLIArg docId rem1 st1
+    let rem3 ← expectRParenTok "SameIndividualAtom" rem2
+    .ok (.sameIndividualAtom a1 a2, rem3, st2)
+  | .keyword "DifferentIndividualsAtom" :: .lparen :: rest => do
+    let (a1, rem1, st1) ← parseSWRLIArg docId rest st
+    let (a2, rem2, st2) ← parseSWRLIArg docId rem1 st1
+    let rem3 ← expectRParenTok "DifferentIndividualsAtom" rem2
+    .ok (.differentIndividualsAtom a1 a2, rem3, st2)
+  | .keyword "BuiltInAtom" :: .lparen :: rest => do
+    let (b, rem1, st1) ← parseIRI rest st
+    let (args, rem2, st2) ←
+      parseManyUntilRParen parseSWRLDArg (fun _ _ _ _ _ => parseSWRLDArg_length_lt) [] rem1 st1
+    .ok (.builtinAtom b args, rem2, st2)
+  | .keyword kw :: _ => .error s!"unsupported SWRL atom keyword: {kw}"
+  | t :: _ => .error s!"expected SWRL atom keyword, got {repr t}"
+  | [] => .error "unexpected end of input (expected SWRL atom)"
+
+private theorem parseSWRLAtom_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {a : SWRL.SWRLAtom}
+    (h : parseSWRLAtom docId ts st = .ok (a, rem, st')) : rem.length < ts.length := by
+  unfold parseSWRLAtom at h
+  split at h
+  all_goals try cases h
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    obtain ⟨_, h3, h⟩ := except_bind_ok h; simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseClassExpr_length_lt h1; have := parseSWRLIArg_length_lt h2
+    have := expectRParenTok_length_lt h3; simp only [List.length_cons]; omega
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    obtain ⟨_, h3, h⟩ := except_bind_ok h; simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseDataRange_length_lt h1; have := parseSWRLDArg_length_lt h2
+    have := expectRParenTok_length_lt h3; simp only [List.length_cons]; omega
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+    simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseObjProp_length_lt h1; have := parseSWRLIArg_length_lt h2
+    have := parseSWRLIArg_length_lt h3; have := expectRParenTok_length_lt h4
+    simp only [List.length_cons]; omega
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+    simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseIRI_length_lt h1; have := parseSWRLIArg_length_lt h2
+    have := parseSWRLDArg_length_lt h3; have := expectRParenTok_length_lt h4
+    simp only [List.length_cons]; omega
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    obtain ⟨_, h3, h⟩ := except_bind_ok h; simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseSWRLIArg_length_lt h1; have := parseSWRLIArg_length_lt h2
+    have := expectRParenTok_length_lt h3; simp only [List.length_cons]; omega
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    obtain ⟨_, h3, h⟩ := except_bind_ok h; simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseSWRLIArg_length_lt h1; have := parseSWRLIArg_length_lt h2
+    have := expectRParenTok_length_lt h3; simp only [List.length_cons]; omega
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+    simp at h; rcases h with ⟨_, rfl, _⟩
+    have := parseIRI_length_lt h1; have := parseManyUntilRParen_length_lt h2
+    simp only [List.length_cons]; omega
+
+def expectKwLParen (kw : String) : List Token → Except String (List Token)
+  | .keyword k :: .lparen :: rest =>
+    if k == kw then .ok rest else .error s!"expected '{kw}(' in Functional Syntax"
+  | _ => .error s!"expected '{kw}(' in Functional Syntax"
+
+private theorem expectKwLParen_length_lt {kw : String} {ts rem : List Token}
+    (h : expectKwLParen kw ts = .ok rem) : rem.length < ts.length := by
+  cases ts with
+  | nil => simp [expectKwLParen] at h
+  | cons t1 rest1 =>
+    cases rest1 with
+    | nil => cases t1 <;> simp [expectKwLParen] at h
+    | cons t2 rest2 =>
+      cases t1 <;> cases t2 <;> simp only [expectKwLParen] at h
+      all_goals try cases h
+      split at h
+      · injection h with hr; subst hr; simp only [List.length_cons]; omega
+      · cases h
+
+def parseSWRLRuleBody (docId : String) (rest : List Token) (st : ExpandState) :
+    Except String (SWRL.SWRLRule × List Token × ExpandState) := do
+  let rem0 ← skipAnnotations rest
+  let rem1 ← expectKwLParen "Body" rem0
+  let (body, rem2, st1) ← parseManyUntilRParen (parseSWRLAtom docId)
+    (fun _ _ _ _ _ => parseSWRLAtom_length_lt) [] rem1 st
+  let rem3 ← expectKwLParen "Head" rem2
+  let (head, rem4, st2) ← parseManyUntilRParen (parseSWRLAtom docId)
+    (fun _ _ _ _ _ => parseSWRLAtom_length_lt) [] rem3 st1
+  let rem5 ← expectRParenTok "DLSafeRule" rem4
+  .ok ({ body, head }, rem5, st2)
+
+private theorem parseSWRLRuleBody_length_lt {docId : String} {rest rem : List Token}
+    {st st' : ExpandState} {r : SWRL.SWRLRule}
+    (h : parseSWRLRuleBody docId rest st = .ok (r, rem, st')) : rem.length < rest.length := by
+  obtain ⟨rem0, h0, h⟩ := except_bind_ok h
+  obtain ⟨rem1, h1, h⟩ := except_bind_ok h
+  obtain ⟨⟨_, rem2, _⟩, h2, h⟩ := except_bind_ok h
+  obtain ⟨rem3, h3, h⟩ := except_bind_ok h
+  obtain ⟨⟨_, rem4, _⟩, h4, h⟩ := except_bind_ok h
+  obtain ⟨rem5, h5, h⟩ := except_bind_ok h
+  injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+  have := skipAnnotations_length_le h0
+  have := expectKwLParen_length_lt h1
+  have := parseManyUntilRParen_length_lt h2
+  have := expectKwLParen_length_lt h3
+  have := parseManyUntilRParen_length_lt h4
+  have := expectRParenTok_length_lt h5
+  omega
+
+/-- Parse at least two `p` items until `')'` (consuming `')'`), enforcing W3C §13.2 arity ≥ 2. -/
+def parseAtLeastTwo {α : Type} (ctx : String)
+    (p : List Token → ExpandState → Except String (α × List Token × ExpandState))
+    (hdec : ∀ ts st a rem st', p ts st = .ok (a, rem, st') → rem.length < ts.length)
+    (ts : List Token) (st : ExpandState) :
+    Except String (List α × List Token × ExpandState) :=
+  match ts with
+  | .rparen :: _ => .error s!"{ctx} requires at least 2 arguments"
+  | _ => do
+    let (x1, rem1, st1) ← p ts st
+    match rem1 with
+    | .rparen :: _ => .error s!"{ctx} requires at least 2 arguments"
+    | _ =>
+      let (x2, rem2, st2) ← p rem1 st1
+      let (xs, rem3, st3) ← parseManyUntilRParen p hdec [] rem2 st2
+      .ok (x1 :: x2 :: xs, rem3, st3)
+
+private theorem parseAtLeastTwo_length_lt {α : Type} {ctx : String}
+    {p : List Token → ExpandState → Except String (α × List Token × ExpandState)}
+    {hdec : ∀ ts st a rem st', p ts st = .ok (a, rem, st') → rem.length < ts.length}
+    {ts rem : List Token} {st st' : ExpandState} {xs : List α}
+    (h : parseAtLeastTwo ctx p hdec ts st = .ok (xs, rem, st')) : rem.length < ts.length := by
+  unfold parseAtLeastTwo at h
+  split at h
+  · cases h
+  · obtain ⟨⟨x1, rem1, st1⟩, h1, h⟩ := except_bind_ok h
+    have hlt1 := hdec _ st x1 rem1 st1 h1
+    cases rem1 with
+    | nil =>
+      obtain ⟨⟨x2, rem2, st2⟩, h2, _⟩ := except_bind_ok h
+      have := hdec [] st1 x2 rem2 st2 h2; simp at this
+    | cons t1 rem1' =>
+      cases t1 with
+      | rparen => cases h
+      | _ =>
+        obtain ⟨⟨x2, rem2, st2⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := hdec _ st1 x2 rem2 st2 h2
+        have := parseManyUntilRParen_length_lt h3
+        omega
+
+/-- Single top-level item inside `Ontology(...)` (Extension E4). -/
+inductive ParsedBodyItem where
+  | imp (iri : IRI)
+  | ontAnnot
   | decl (d : EntityDecl)
   | annot (a : AnnotationAxiom)
+  | logical (ax : Axiom)
   | rule (r : SWRL.SWRLRule)
-  | ontAnnot
   deriving Repr
 
-private partial def parseItem : Parser ParsedItem := do
-  match ← nextTok with
-  | .ident "Declaration" =>
-    return .decl (← parseEntityDecl)
-  | .ident "Annotation" =>
-    skipBalanced; return .ontAnnot
-  | .ident "AnnotationAssertion" =>
-    expectLParen; skipAnnotations
-    let prop ← parseIRI
-    let subj ← parseAnnotationSubject
-    let val ← parseAnnotationValue
-    expectRParen
-    return .annot (.assertion prop subj val)
-  | .ident "SubAnnotationPropertyOf" =>
-    expectLParen; skipAnnotations
-    let sub ← parseIRI
-    let sup ← parseIRI
-    expectRParen
-    return .annot (.subProperty sub sup)
-  | .ident "AnnotationPropertyDomain" =>
-    expectLParen; skipAnnotations
-    let prop ← parseIRI
-    let dom ← parseIRI
-    expectRParen
-    return .annot (.domain prop dom)
-  | .ident "AnnotationPropertyRange" =>
-    expectLParen; skipAnnotations
-    let prop ← parseIRI
-    let rng ← parseIRI
-    expectRParen
-    return .annot (.range prop rng)
-  | .ident "SubClassOf" =>
-    expectLParen; skipAnnotations
-    let a ← parseClassExpr; let b ← parseClassExpr; expectRParen
-    return .logical (.subClassOf a b)
-  | .ident "EquivalentClasses" =>
-    expectLParen; skipAnnotations
-    let cs ← parseManyUntilRParen parseClassExpr
-    return .logical (.equivalentClasses cs)
-  | .ident "DisjointClasses" =>
-    expectLParen; skipAnnotations
-    let cs ← parseManyUntilRParen parseClassExpr
-    return .logical (.disjointClasses cs)
-  | .ident "DisjointUnion" =>
-    expectLParen; skipAnnotations
-    let h ← parseIRI
-    let cs ← parseManyUntilRParen parseClassExpr
-    return .logical (.disjointUnion h cs)
-  | .ident "SubObjectPropertyOf" =>
-    expectLParen; skipAnnotations
-    match ← peek with
-    | some (.ident "ObjectPropertyChain") =>
-      let _ ← nextTok; expectLParen
-      let rs ← parseManyUntilRParen parseObjProp
-      let sup ← parseObjProp; expectRParen
-      return .logical (.subObjectPropertyChain rs sup)
-    | _ =>
-      let r ← parseObjProp; let s ← parseObjProp; expectRParen
-      return .logical (.subObjectProperty r s)
-  | .ident "EquivalentObjectProperties" =>
-    expectLParen; skipAnnotations
-    let rs ← parseManyUntilRParen parseObjProp
-    return .logical (.equivalentObjectProperties rs)
-  | .ident "DisjointObjectProperties" =>
-    expectLParen; skipAnnotations
-    let rs ← parseManyUntilRParen parseObjProp
-    return .logical (.disjointObjectProperties rs)
-  | .ident "InverseObjectProperties" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; let s ← parseObjProp; expectRParen
-    return .logical (.inverseObjectProperties r s)
-  | .ident "ObjectPropertyDomain" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-    return .logical (.objectPropertyDomain r c)
-  | .ident "ObjectPropertyRange" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; let c ← parseClassExpr; expectRParen
-    return .logical (.objectPropertyRange r c)
-  | .ident "FunctionalObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.functionalObjectProperty r)
-  | .ident "InverseFunctionalObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.inverseFunctionalObjectProperty r)
-  | .ident "ReflexiveObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.reflexiveObjectProperty r)
-  | .ident "IrreflexiveObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.irreflexiveObjectProperty r)
-  | .ident "SymmetricObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.symmetricObjectProperty r)
-  | .ident "AsymmetricObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.asymmetricObjectProperty r)
-  | .ident "TransitiveObjectProperty" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; expectRParen
-    return .logical (.transitiveObjectProperty r)
-  | .ident "SubDataPropertyOf" =>
-    expectLParen; skipAnnotations
-    let r ← parseIRI; let s ← parseIRI; expectRParen
-    return .logical (.subDataProperty r s)
-  | .ident "EquivalentDataProperties" =>
-    expectLParen; skipAnnotations
-    let ds ← parseManyUntilRParen parseIRI
-    return .logical (.equivalentDataProperties ds)
-  | .ident "DisjointDataProperties" =>
-    expectLParen; skipAnnotations
-    let ds ← parseManyUntilRParen parseIRI
-    return .logical (.disjointDataProperties ds)
-  | .ident "DataPropertyDomain" =>
-    expectLParen; skipAnnotations
-    let dp ← parseIRI; let c ← parseClassExpr; expectRParen
-    return .logical (.dataPropertyDomain dp c)
-  | .ident "DataPropertyRange" =>
-    expectLParen; skipAnnotations
-    let dp ← parseIRI; let d ← parseDataRange; expectRParen
-    return .logical (.dataPropertyRange dp d)
-  | .ident "FunctionalDataProperty" =>
-    expectLParen; skipAnnotations
-    let dp ← parseIRI; expectRParen
-    return .logical (.functionalDataProperty dp)
-  | .ident "DatatypeDefinition" =>
-    expectLParen; skipAnnotations
-    let dt ← parseIRI; let d ← parseDataRange; expectRParen
-    return .logical (.datatypeDefinition dt d)
-  | .ident "HasKey" =>
-    expectLParen; skipAnnotations
-    let c ← parseClassExpr
-    expectLParen
-    let os ← parseManyUntilRParen parseObjProp
-    expectLParen
-    let ds ← parseManyUntilRParen parseIRI
-    expectRParen
-    return .logical (.hasKey c os ds)
-  | .ident "SameIndividual" =>
-    expectLParen; skipAnnotations
-    let inds ← parseManyUntilRParen parseIndividual
-    return .logical (.sameIndividuals inds)
-  | .ident "DifferentIndividuals" =>
-    expectLParen; skipAnnotations
-    let inds ← parseManyUntilRParen parseIndividual
-    return .logical (.differentIndividuals inds)
-  | .ident "ClassAssertion" =>
-    expectLParen; skipAnnotations
-    let c ← parseClassExpr; let a ← parseIndividual; expectRParen
-    return .logical (.classAssertion c a)
-  | .ident "ObjectPropertyAssertion" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; let a ← parseIndividual; let b ← parseIndividual; expectRParen
-    return .logical (.objectAssertion r a b)
-  | .ident "NegativeObjectPropertyAssertion" =>
-    expectLParen; skipAnnotations
-    let r ← parseObjProp; let a ← parseIndividual; let b ← parseIndividual; expectRParen
-    return .logical (.negativeObjectAssertion r a b)
-  | .ident "DataPropertyAssertion" =>
-    expectLParen; skipAnnotations
-    let dp ← parseIRI; let a ← parseIndividual; let l ← parseLiteral; expectRParen
-    return .logical (.dataAssertion dp a l)
-  | .ident "NegativeDataPropertyAssertion" =>
-    expectLParen; skipAnnotations
-    let dp ← parseIRI; let a ← parseIndividual; let l ← parseLiteral; expectRParen
-    return .logical (.negativeDataAssertion dp a l)
-  | .ident "DLSafeRule" =>
-    return .rule (← parseSWRLRule)
-  | .ident kw => throw s!"unsupported Functional Syntax axiom: {kw}"
-  | t => throw s!"expected axiom keyword, got {repr t}"
+/-- Helper dispatching all `Keyword '(' ... ')'` body items by keyword name. -/
+def parseBodyItemParen (docId : String) (k : String) (rest : List Token) (st : ExpandState) :
+    Except String (ParsedBodyItem × List Token × ExpandState) :=
+  if k == "Import" then do
+    let (target, rem1, st1) ← parseIRI rest st
+    let rem2 ← expectRParenTok "Import" rem1
+    .ok (.imp target, rem2, st1)
+  else if k == "DLSafeRule" then do
+    let (r, rem1, st1) ← parseSWRLRuleBody docId rest st
+    .ok (.rule r, rem1, st1)
+  else do
+    let rem0 ← skipAnnotations rest
+    match k with
+    | "Declaration" =>
+      let (d, rem1, st1) ← parseEntity rem0 st
+      let rem2 ← expectRParenTok "Declaration" rem1
+      .ok (.decl d, rem2, st1)
+    | "AnnotationAssertion" =>
+      let (prop, rem1, st1) ← parseIRI rem0 st
+      let (subj, rem2, st2) ← parseAnnotationSubject docId rem1 st1
+      let (val, rem3, st3) ← parseAnnotationValue docId rem2 st2
+      let rem4 ← expectRParenTok "AnnotationAssertion" rem3
+      .ok (.annot (.assertion prop subj val), rem4, st3)
+    | "SubAnnotationPropertyOf" =>
+      let (sub, rem1, st1) ← parseIRI rem0 st
+      let (sup, rem2, st2) ← parseIRI rem1 st1
+      let rem3 ← expectRParenTok "SubAnnotationPropertyOf" rem2
+      .ok (.annot (.subProperty sub sup), rem3, st2)
+    | "AnnotationPropertyDomain" =>
+      let (prop, rem1, st1) ← parseIRI rem0 st
+      let (dom, rem2, st2) ← parseIRI rem1 st1
+      let rem3 ← expectRParenTok "AnnotationPropertyDomain" rem2
+      .ok (.annot (.domain prop dom), rem3, st2)
+    | "AnnotationPropertyRange" =>
+      let (prop, rem1, st1) ← parseIRI rem0 st
+      let (rng, rem2, st2) ← parseIRI rem1 st1
+      let rem3 ← expectRParenTok "AnnotationPropertyRange" rem2
+      .ok (.annot (.range prop rng), rem3, st2)
+    | "SubClassOf" =>
+      let (a, rem1, st1) ← parseClassExpr docId rem0 st
+      let (b, rem2, st2) ← parseClassExpr docId rem1 st1
+      let rem3 ← expectRParenTok "SubClassOf" rem2
+      .ok (.logical (.subClassOf a b), rem3, st2)
+    | "EquivalentClasses" =>
+      let (cs, rem1, st1) ← parseAtLeastTwo "EquivalentClasses" (parseClassExpr docId)
+        (fun _ _ _ _ _ => parseClassExpr_length_lt) rem0 st
+      .ok (.logical (.equivalentClasses cs), rem1, st1)
+    | "DisjointClasses" =>
+      let (cs, rem1, st1) ← parseAtLeastTwo "DisjointClasses" (parseClassExpr docId)
+        (fun _ _ _ _ _ => parseClassExpr_length_lt) rem0 st
+      .ok (.logical (.disjointClasses cs), rem1, st1)
+    | "DisjointUnion" =>
+      let (h, rem1, st1) ← parseIRI rem0 st
+      let (cs, rem2, st2) ← parseAtLeastTwo "DisjointUnion" (parseClassExpr docId)
+        (fun _ _ _ _ _ => parseClassExpr_length_lt) rem1 st1
+      .ok (.logical (.disjointUnion h cs), rem2, st2)
+    | "SubObjectPropertyOf" =>
+      match rem0 with
+      | .keyword "ObjectPropertyChain" :: .lparen :: rem1 =>
+        let (rs, rem2, st1) ← parseAtLeastTwo "ObjectPropertyChain" parseObjProp
+          (fun _ _ _ _ _ => parseObjProp_length_lt) rem1 st
+        let (sup, rem3, st2) ← parseObjProp rem2 st1
+        let rem4 ← expectRParenTok "SubObjectPropertyOf" rem3
+        .ok (.logical (.subObjectPropertyChain rs sup), rem4, st2)
+      | .keyword "ObjectPropertyChain" :: _ =>
+        .error "expected '(' after ObjectPropertyChain"
+      | _ =>
+        let (r, rem1, st1) ← parseObjProp rem0 st
+        let (s, rem2, st2) ← parseObjProp rem1 st1
+        let rem3 ← expectRParenTok "SubObjectPropertyOf" rem2
+        .ok (.logical (.subObjectProperty r s), rem3, st2)
+    | "EquivalentObjectProperties" =>
+      let (rs, rem1, st1) ← parseAtLeastTwo "EquivalentObjectProperties" parseObjProp
+        (fun _ _ _ _ _ => parseObjProp_length_lt) rem0 st
+      .ok (.logical (.equivalentObjectProperties rs), rem1, st1)
+    | "DisjointObjectProperties" =>
+      let (rs, rem1, st1) ← parseAtLeastTwo "DisjointObjectProperties" parseObjProp
+        (fun _ _ _ _ _ => parseObjProp_length_lt) rem0 st
+      .ok (.logical (.disjointObjectProperties rs), rem1, st1)
+    | "InverseObjectProperties" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let (s, rem2, st2) ← parseObjProp rem1 st1
+      let rem3 ← expectRParenTok "InverseObjectProperties" rem2
+      .ok (.logical (.inverseObjectProperties r s), rem3, st2)
+    | "ObjectPropertyDomain" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let (c, rem2, st2) ← parseClassExpr docId rem1 st1
+      let rem3 ← expectRParenTok "ObjectPropertyDomain" rem2
+      .ok (.logical (.objectPropertyDomain r c), rem3, st2)
+    | "ObjectPropertyRange" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let (c, rem2, st2) ← parseClassExpr docId rem1 st1
+      let rem3 ← expectRParenTok "ObjectPropertyRange" rem2
+      .ok (.logical (.objectPropertyRange r c), rem3, st2)
+    | "FunctionalObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "FunctionalObjectProperty" rem1
+      .ok (.logical (.functionalObjectProperty r), rem2, st1)
+    | "InverseFunctionalObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "InverseFunctionalObjectProperty" rem1
+      .ok (.logical (.inverseFunctionalObjectProperty r), rem2, st1)
+    | "ReflexiveObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "ReflexiveObjectProperty" rem1
+      .ok (.logical (.reflexiveObjectProperty r), rem2, st1)
+    | "IrreflexiveObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "IrreflexiveObjectProperty" rem1
+      .ok (.logical (.irreflexiveObjectProperty r), rem2, st1)
+    | "SymmetricObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "SymmetricObjectProperty" rem1
+      .ok (.logical (.symmetricObjectProperty r), rem2, st1)
+    | "AsymmetricObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "AsymmetricObjectProperty" rem1
+      .ok (.logical (.asymmetricObjectProperty r), rem2, st1)
+    | "TransitiveObjectProperty" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let rem2 ← expectRParenTok "TransitiveObjectProperty" rem1
+      .ok (.logical (.transitiveObjectProperty r), rem2, st1)
+    | "SubDataPropertyOf" =>
+      let (r, rem1, st1) ← parseIRI rem0 st
+      let (s, rem2, st2) ← parseIRI rem1 st1
+      let rem3 ← expectRParenTok "SubDataPropertyOf" rem2
+      .ok (.logical (.subDataProperty r s), rem3, st2)
+    | "EquivalentDataProperties" =>
+      let (ds, rem1, st1) ← parseAtLeastTwo "EquivalentDataProperties" parseIRI
+        (fun _ _ _ _ _ => parseIRI_length_lt) rem0 st
+      .ok (.logical (.equivalentDataProperties ds), rem1, st1)
+    | "DisjointDataProperties" =>
+      let (ds, rem1, st1) ← parseAtLeastTwo "DisjointDataProperties" parseIRI
+        (fun _ _ _ _ _ => parseIRI_length_lt) rem0 st
+      .ok (.logical (.disjointDataProperties ds), rem1, st1)
+    | "DataPropertyDomain" =>
+      let (dp, rem1, st1) ← parseIRI rem0 st
+      let (c, rem2, st2) ← parseClassExpr docId rem1 st1
+      let rem3 ← expectRParenTok "DataPropertyDomain" rem2
+      .ok (.logical (.dataPropertyDomain dp c), rem3, st2)
+    | "DataPropertyRange" =>
+      let (dp, rem1, st1) ← parseIRI rem0 st
+      let (d, rem2, st2) ← parseDataRange rem1 st1
+      let rem3 ← expectRParenTok "DataPropertyRange" rem2
+      .ok (.logical (.dataPropertyRange dp d), rem3, st2)
+    | "FunctionalDataProperty" =>
+      let (dp, rem1, st1) ← parseIRI rem0 st
+      let rem2 ← expectRParenTok "FunctionalDataProperty" rem1
+      .ok (.logical (.functionalDataProperty dp), rem2, st1)
+    | "DatatypeDefinition" =>
+      let (dt, rem1, st1) ← parseIRI rem0 st
+      let (d, rem2, st2) ← parseDataRange rem1 st1
+      let rem3 ← expectRParenTok "DatatypeDefinition" rem2
+      .ok (.logical (.datatypeDefinition dt d), rem3, st2)
+    | "HasKey" =>
+      let (c, rem1, st1) ← parseClassExpr docId rem0 st
+      match rem1 with
+      | .lparen :: rem2 =>
+        let (os, rem3, st2) ← parseManyUntilRParen parseObjProp
+          (fun _ _ _ _ _ => parseObjProp_length_lt) [] rem2 st1
+        match rem3 with
+        | .lparen :: rem4 =>
+          let (ds, rem5, st3) ← parseManyUntilRParen parseIRI
+            (fun _ _ _ _ _ => parseIRI_length_lt) [] rem4 st2
+          let rem6 ← expectRParenTok "HasKey" rem5
+          .ok (.logical (.hasKey c os ds), rem6, st3)
+        | _ => .error "expected '(' for data property list in HasKey"
+      | _ => .error "expected '(' for object property list in HasKey"
+    | "SameIndividual" =>
+      let (inds, rem1, st1) ← parseAtLeastTwo "SameIndividual" (parseIndividual docId)
+        (fun _ _ _ _ _ => parseIndividual_length_lt) rem0 st
+      .ok (.logical (.sameIndividuals inds), rem1, st1)
+    | "DifferentIndividuals" =>
+      let (inds, rem1, st1) ← parseAtLeastTwo "DifferentIndividuals" (parseIndividual docId)
+        (fun _ _ _ _ _ => parseIndividual_length_lt) rem0 st
+      .ok (.logical (.differentIndividuals inds), rem1, st1)
+    | "ClassAssertion" =>
+      let (c, rem1, st1) ← parseClassExpr docId rem0 st
+      let (a, rem2, st2) ← parseIndividual docId rem1 st1
+      let rem3 ← expectRParenTok "ClassAssertion" rem2
+      .ok (.logical (.classAssertion c a), rem3, st2)
+    | "ObjectPropertyAssertion" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let (a, rem2, st2) ← parseIndividual docId rem1 st1
+      let (b, rem3, st3) ← parseIndividual docId rem2 st2
+      let rem4 ← expectRParenTok "ObjectPropertyAssertion" rem3
+      .ok (.logical (.objectAssertion r a b), rem4, st3)
+    | "NegativeObjectPropertyAssertion" =>
+      let (r, rem1, st1) ← parseObjProp rem0 st
+      let (a, rem2, st2) ← parseIndividual docId rem1 st1
+      let (b, rem3, st3) ← parseIndividual docId rem2 st2
+      let rem4 ← expectRParenTok "NegativeObjectPropertyAssertion" rem3
+      .ok (.logical (.negativeObjectAssertion r a b), rem4, st3)
+    | "DataPropertyAssertion" =>
+      let (dp, rem1, st1) ← parseIRI rem0 st
+      let (a, rem2, st2) ← parseIndividual docId rem1 st1
+      let (l, rem3, st3) ← parseLiteral rem2 st2
+      let rem4 ← expectRParenTok "DataPropertyAssertion" rem3
+      .ok (.logical (.dataAssertion dp a l), rem4, st3)
+    | "NegativeDataPropertyAssertion" =>
+      let (dp, rem1, st1) ← parseIRI rem0 st
+      let (a, rem2, st2) ← parseIndividual docId rem1 st1
+      let (l, rem3, st3) ← parseLiteral rem2 st2
+      let rem4 ← expectRParenTok "NegativeDataPropertyAssertion" rem3
+      .ok (.logical (.negativeDataAssertion dp a l), rem4, st3)
+    | kw => .error s!"unsupported Functional Syntax axiom: {kw}"
 
-private def parseAxiom? : Parser (Option Axiom) := do
-  match ← parseItem with
-  | .logical ax => return some ax
-  | _ => return none
+/-- Total parser for one top-level item inside `Ontology(...)` (W3C §§5.8, 9, 10.2, E3, E4). -/
+def parseBodyItem (docId : String) (ts : List Token) (st : ExpandState) :
+    Except String (ParsedBodyItem × List Token × ExpandState) :=
+  match ts with
+  | .keyword "Annotation" :: rest => do
+    let rem ← skipBalanced rest
+    .ok (.ontAnnot, rem, st)
+  | .keyword k :: .lparen :: rest => parseBodyItemParen docId k rest st
+  | .keyword kw :: _ => .error s!"expected '(' after {kw}"
+  | t :: _ => .error s!"expected axiom keyword, got {repr t}"
+  | [] => .error "unexpected end of Functional Syntax input"
 
-private def parsePrefixDecls : Parser Unit := do
-  while (← peek) == some (.ident "Prefix") do
-    let _ ← nextTok
-    expectLParen
-    let pfxTok ← nextTok
-    let pfx ← match pfxTok with
-      | .ident s =>
-        if s.endsWith ":" then pure (String.ofList (s.toList.dropLast))
-        else throw s!"expected prefix name ending with ':', got '{s}'"
-      | t => throw s!"expected prefix name, got {repr t}"
-    match ← nextTok with
-    | .eq => pure ()
-    | t => throw s!"expected '=' in Prefix declaration, got {repr t}"
-    let iri ← match ← nextTok with
-      | .iri s =>
-        if s.isEmpty then throw "empty <IRI> in Prefix declaration"
-        else pure s
-      | t => throw s!"expected <IRI> in Prefix declaration, got {repr t}"
-    expectRParen
-    modify fun st => { st with prefixes := (pfx, iri) :: st.prefixes, prefixIndex := st.prefixIndex.insert pfx iri, expanded := {} }
+private theorem parseBodyItemParen_length_le {docId k : String} {rest rem : List Token}
+    {st st' : ExpandState} {it : ParsedBodyItem}
+    (h : parseBodyItemParen docId k rest st = .ok (it, rem, st')) : rem.length ≤ rest.length := by
+  unfold parseBodyItemParen at h
+  split at h
+  · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    have := parseIRI_length_lt h1; have := expectRParenTok_length_lt h2; omega
+  · split at h
+    · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+      injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+      have := parseSWRLRuleBody_length_lt h1; omega
+    · obtain ⟨rem0, h0, h⟩ := except_bind_ok h
+      have hle0 := skipAnnotations_length_le h0
+      split at h
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseEntity_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseAnnotationSubject_length_lt h2
+        have := parseAnnotationValue_length_lt h3; have := expectRParenTok_length_lt h4; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseIRI_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseIRI_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseIRI_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseClassExpr_length_lt h1; have := parseClassExpr_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseAtLeastTwo_length_lt h2; omega
+      · split at h
+        · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+          obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+          obtain ⟨_, h3, h⟩ := except_bind_ok h
+          injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+          have := parseAtLeastTwo_length_lt h1; have := parseObjProp_length_lt h2
+          have := expectRParenTok_length_lt h3; simp only [List.length_cons] at hle0; omega
+        · cases h
+        · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+          obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+          obtain ⟨_, h3, h⟩ := except_bind_ok h
+          injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+          have := parseObjProp_length_lt h1; have := parseObjProp_length_lt h2
+          have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := parseObjProp_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := parseClassExpr_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := parseClassExpr_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseIRI_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseClassExpr_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseDataRange_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨_, h2, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := expectRParenTok_length_lt h2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseDataRange_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, rem1, _⟩, h1, h⟩ := except_bind_ok h
+        have hlt1 := parseClassExpr_length_lt h1
+        cases rem1 with
+        | nil => cases h
+        | cons t1 rem2 =>
+          cases t1 <;> simp only at h
+          all_goals try cases h
+          obtain ⟨⟨_, rem3, _⟩, h2, h⟩ := except_bind_ok h
+          have hlt2 := parseManyUntilRParen_length_lt h2
+          cases rem3 with
+          | nil => cases h
+          | cons t2 rem4 =>
+            cases t2 <;> simp only at h
+            all_goals try cases h
+            obtain ⟨⟨_, rem5, _⟩, h3, h⟩ := except_bind_ok h
+            obtain ⟨rem6, h4, h⟩ := except_bind_ok h
+            injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+            have hlt3 := parseManyUntilRParen_length_lt h3
+            dsimp only at h4
+            have hlt4 := expectRParenTok_length_lt h4
+            simp only [List.length_cons] at hlt1 hlt2; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseAtLeastTwo_length_lt h1; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨_, h3, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseClassExpr_length_lt h1; have := parseIndividual_length_lt h2
+        have := expectRParenTok_length_lt h3; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := parseIndividual_length_lt h2
+        have := parseIndividual_length_lt h3; have := expectRParenTok_length_lt h4; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseObjProp_length_lt h1; have := parseIndividual_length_lt h2
+        have := parseIndividual_length_lt h3; have := expectRParenTok_length_lt h4; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseIndividual_length_lt h2
+        have := parseLiteral_length_lt h3; have := expectRParenTok_length_lt h4; omega
+      · obtain ⟨⟨_, _, _⟩, h1, h⟩ := except_bind_ok h; obtain ⟨⟨_, _, _⟩, h2, h⟩ := except_bind_ok h
+        obtain ⟨⟨_, _, _⟩, h3, h⟩ := except_bind_ok h; obtain ⟨_, h4, h⟩ := except_bind_ok h
+        injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+        have := parseIRI_length_lt h1; have := parseIndividual_length_lt h2
+        have := parseLiteral_length_lt h3; have := expectRParenTok_length_lt h4; omega
+      · cases h
 
-private def parseOptionalHeaderIRI : Parser (Option IRI) := do
-  match ← peek with
-  | some (.iri s) =>
-    let _ ← nextTok
-    return some s
-  | some (.ident s) =>
-    if s.contains ':' then
-      let _ ← nextTok
-      return some (← expandIRI s)
-    else
-      return none
-  | _ => return none
+private theorem parseBodyItem_length_lt {docId : String} {ts rem : List Token}
+    {st st' : ExpandState} {it : ParsedBodyItem}
+    (h : parseBodyItem docId ts st = .ok (it, rem, st')) : rem.length < ts.length := by
+  unfold parseBodyItem at h
+  split at h
+  · obtain ⟨_, h1, h⟩ := except_bind_ok h
+    injection h with h'; injection h' with _ h''; injection h'' with hr _; subst hr
+    have := skipBalanced_length_lt h1; simp only [List.length_cons]; omega
+  · have := parseBodyItemParen_length_le h; simp only [List.length_cons]; omega
+  · cases h
+  · cases h
+  · cases h
+
+/-- Extension E1: parse zero or more `Prefix(pfx:=<fullIRI>)` declarations (tail-recursive). -/
+def parsePrefixDecls (ts : List Token) (st : ExpandState) :
+    Except String (List Token × ExpandState) :=
+  match ts with
+  | .keyword "Prefix" :: .lparen :: .prefixName pfx :: .eq :: .fullIRI iri :: .rparen :: rest =>
+    parsePrefixDecls rest (st.addPrefix pfx iri)
+  | .keyword "Prefix" :: _ =>
+    .error "malformed Prefix declaration (expected Prefix(prefixName = <absoluteIRI>))"
+  | _ => .ok (ts, st)
+
+/-- Parse optional `ontologyIRI` or `versionIRI` (matches `IRIR` / `NotIRIStartR`). -/
+def parseOptionalHeaderIRI (ts : List Token) (st : ExpandState) :
+    Except String (Option IRI × List Token × ExpandState) :=
+  match ts with
+  | .fullIRI s :: rest => .ok (some s, rest, st)
+  | .abbrevIRI pfx loc :: rest => do
+    let (iri, st') ← expandIRI pfx loc st
+    .ok (some iri, rest, st')
+  | .prefixName pfx :: rest => do
+    let (iri, st') ← expandIRI pfx "" st
+    .ok (some iri, rest, st')
+  | _ => .ok (none, ts, st)
 
 structure ParsedDocument where
   prefixes : PrefixMap
@@ -777,52 +2182,69 @@ structure ParsedDocument where
   unmappedTriples : Nat := 0
   deriving Repr
 
+/-- Tail-recursive loop reading all body items inside `Ontology(...)` until `')'`. -/
+def parseBodyItems (docId : String) (ts : List Token) (st : ExpandState)
+    (imps : List IRI) (decls : List EntityDecl) (annots : List AnnotationAxiom)
+    (axioms : List Axiom) (rules : List SWRL.SWRLRule) :
+    Except String (List IRI × List EntityDecl × List AnnotationAxiom ×
+      List Axiom × List SWRL.SWRLRule × List Token × ExpandState) :=
+  match ts with
+  | .rparen :: rest =>
+    .ok (imps.reverse, decls.reverse, annots.reverse, axioms.reverse, rules.reverse, rest, st)
+  | ts' =>
+    match hi : parseBodyItem docId ts' st with
+    | .error e => .error e
+    | .ok (item, rem, st') =>
+      have : rem.length < ts'.length := parseBodyItem_length_lt hi
+      match item with
+      | .imp iri => parseBodyItems docId rem st' (iri :: imps) decls annots axioms rules
+      | .ontAnnot => parseBodyItems docId rem st' imps decls annots axioms rules
+      | .decl d => parseBodyItems docId rem st' imps (d :: decls) annots axioms rules
+      | .annot a => parseBodyItems docId rem st' imps decls (a :: annots) axioms rules
+      | .logical ax => parseBodyItems docId rem st' imps decls annots (ax :: axioms) rules
+      | .rule r => parseBodyItems docId rem st' imps decls annots axioms (r :: rules)
+termination_by ts.length
+
+/-- Parse a Functional-Style Syntax document from a token stream with optional IRI budget. -/
+def parseDocumentTokens (docId : String) (toks : List Token) (budget : Option Nat) :
+    Except String ParsedDocument := do
+  let (rem0, st0) ← parsePrefixDecls toks (ExpandState.ofPrefixes defaultPrefixes budget)
+  match rem0 with
+  | .keyword "Ontology" :: .lparen :: rem1 =>
+    let (ontIRI, rem2, st1) ← parseOptionalHeaderIRI rem1 st0
+    let (verIRI, rem3, st2) ←
+      if ontIRI.isSome then parseOptionalHeaderIRI rem2 st1 else .ok (none, rem2, st1)
+    let (imps, decls, annots, axioms, rules, rem4, st3) ←
+      parseBodyItems docId rem3 st2 [] [] [] [] []
+    if !rem4.isEmpty then
+      .error "trailing tokens after Ontology(...)"
+    else
+      .ok {
+        prefixes := st3.prefixes
+        ontologyIRI := ontIRI
+        versionIRI := verIRI
+        imports := imps
+        declarations := decls
+        annotationAxioms := annots
+        ontology := axioms
+        rules := rules
+        unmappedTriples := 0
+      }
+  | t :: _ => .error s!"expected 'Ontology(', got {repr t}"
+  | [] => .error "expected 'Ontology(', got end of input"
+
+/-- Unbounded total reference parser (no IRI expansion budget): exact decision procedure for
+    `FunctionalSyntaxSpec.Reads`. -/
+def parseDocumentUnbounded (docId : String) (input : String) : Except String ParsedDocument := do
+  let toks ← tokenize input
+  parseDocumentTokens docId toks none
+
 /-- Parse a W3C OWL 2 Functional-Style Syntax document (`Prefix(...) Ontology(...)`)
     scoping anonymous individuals `_:x` to `docId` and retaining entity declarations,
-    annotation axioms, and DL-Safe SWRL rules. -/
+    annotation axioms, and DL-Safe SWRL rules (with the `iriExpansionBudget` guard). -/
 def parseDocumentWithId (docId : String) (input : String) : Except String ParsedDocument := do
   let toks ← tokenize input
-  let ((ontIRI, verIRI, imps, decls, annots, ont, rules), st) ← (do
-    parsePrefixDecls
-    match ← nextTok with
-    | .ident "Ontology" =>
-      expectLParen
-      let ontIRI ← parseOptionalHeaderIRI
-      let verIRI ← if ontIRI.isSome then parseOptionalHeaderIRI else pure none
-      let mut imps : List IRI := []
-      let mut decls : List EntityDecl := []
-      let mut annots : List AnnotationAxiom := []
-      let mut axioms : List Axiom := []
-      let mut rules : List SWRL.SWRLRule := []
-      while (← peek) != some Token.rparen do
-        if (← peek) == some (Token.ident "Import") then
-          let _ ← nextTok
-          expectLParen
-          let target ← parseIRI
-          expectRParen
-          imps := target :: imps
-        else
-          match ← parseItem with
-          | .logical ax => axioms := ax :: axioms
-          | .decl d => decls := d :: decls
-          | .annot a => annots := a :: annots
-          | .rule r => rules := r :: rules
-          | .ontAnnot => pure ()
-      expectRParen
-      return (ontIRI, verIRI, imps.reverse, decls.reverse, annots.reverse, axioms.reverse, rules.reverse)
-    | t => throw s!"expected 'Ontology', got {repr t}").run { tokens := toks, docId := docId, prefixIndex := Std.HashMap.ofList defaultPrefixes, iriBudget := iriExpansionBudget input.utf8ByteSize }
-  if !st.tokens.isEmpty then
-    throw "trailing tokens after Ontology(...)"
-  return {
-    prefixes := st.prefixes
-    ontologyIRI := ontIRI
-    versionIRI := verIRI
-    imports := imps
-    declarations := decls
-    annotationAxioms := annots
-    ontology := ont
-    rules := rules
-  }
+  parseDocumentTokens docId toks (some (iriExpansionBudget input.utf8ByteSize))
 
 /-- Parse a single W3C OWL 2 Functional-Style Syntax document (`Prefix(...) Ontology(...)`). -/
 def parseDocument (input : String) : Except String ParsedDocument :=
@@ -916,14 +2338,13 @@ def resolveImports (rootOFN : String) (library : List (IRI × String)) :
     document's declared prefixes (plus standard `owl:`, `rdf:`, `rdfs:`, `xsd:`). -/
 def parseQueryAxiom (prefixes : PrefixMap) (input : String) : Except String Axiom := do
   let toks ← tokenize input
-  let (ax?, st) ← (do
-    parsePrefixDecls
-    parseAxiom?).run { tokens := toks, prefixes := prefixes, docId := "query" }
-  if !st.tokens.isEmpty then
+  let (rem0, st0) ← parsePrefixDecls toks (ExpandState.ofPrefixes prefixes none)
+  let (item, rem1, _) ← parseBodyItem "query" rem0 st0
+  if !rem1.isEmpty then
     throw "trailing tokens in Functional Syntax query"
-  match ax? with
-  | some ax => return ax
-  | none => throw "query must be a logical axiom, not a declaration or annotation"
+  match item with
+  | .logical ax => return ax
+  | _ => throw "query must be a logical axiom, not a declaration or annotation"
 
 /-! ### Canonical Functional-Style Rendering & Certified Structural Round-Trip -/
 

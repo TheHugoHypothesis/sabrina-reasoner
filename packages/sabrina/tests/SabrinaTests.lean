@@ -14,6 +14,7 @@ import SabrinaTests.SRIQDecidableTests
 import SabrinaTests.AcyclicTests
 import SabrinaTests.SROIQDecidableTests
 import SabrinaTests.OFN
+import SabrinaTests.FunctionalSyntaxSpecTests
 import SabrinaTests.StrictAndRegex
 import SabrinaTests.TypingAndCatalog
 import SabrinaTests.StandardsTests
