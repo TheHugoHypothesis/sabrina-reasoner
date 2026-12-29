@@ -116,7 +116,9 @@ def solveModParts (o : Ontology) (idx : LocalityIndex) (namedClasses : List IRI)
             solveModParts o idx namedClasses namedClassSet hasThing emptyLen numWorkers params
               useBinAbs useNomAbs fuel rest acc'
         | none =>
-          if todo.length > 1 && modB.length > emptyLen then
+          if modB.length ≤ emptyLen then
+            .inr acc
+          else if todo.length > 1 then
             let (l, r) := todo.splitAt (todo.length / 2)
             solveModParts o idx namedClasses namedClassSet hasThing emptyLen numWorkers params
               useBinAbs useNomAbs fuel (l :: r :: rest) acc

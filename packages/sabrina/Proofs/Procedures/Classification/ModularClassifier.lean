@@ -452,9 +452,13 @@ private theorem solveModParts_sound {o : Ontology} {idx : LocalityIndex}
           simp only [Observability.timed_eq]
           cases hcls : classifyCoupled ms.1 modClasses numWorkers params useBinAbs useNomAbs with
           | none =>
-            by_cases hSplit : (todo.length > 1 && ms.1.length > emptyLen) = true
-            · rw [ite_eq_left hSplit]; exact ih _ acc hAcc
-            · rw [ite_eq_right hSplit]; exact ih rest acc hAcc
+            dsimp only
+            by_cases hMin : ms.1.length ≤ emptyLen
+            · rw [ite_eq_left hMin]; exact hAcc
+            · rw [ite_eq_right hMin]
+              by_cases hSplit : todo.length > 1
+              · rw [ite_eq_left hSplit]; exact ih _ acc hAcc
+              · rw [ite_eq_right hSplit]; exact ih rest acc hAcc
           | some h =>
             have hv := extractBotModuleWithIndex_valid idx o { cls := todo, obj := [], data := [] }
             obtain ⟨hInc, hCon⟩ := classifyCoupled_sound_complete hcls
@@ -652,7 +656,9 @@ private theorem solveModParts_workers_eq (o : Ontology) (idx : LocalityIndex)
           cases hc : classifyCoupled _ _ 1 params useBinAbs useNomAbs with
           | none =>
             simp only
-            split <;> exact ih _ acc
+            split
+            · rfl
+            · split <;> exact ih _ acc
           | some h =>
             simp only
             split

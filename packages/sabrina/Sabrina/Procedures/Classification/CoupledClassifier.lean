@@ -1508,8 +1508,8 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           | some (idx, _, _, _) => subsumers core res sig idx
           | none => #[]
         let answer := some { pureHierarchy? := some (buildHierarchy namedClasses isUnsat subsOf numWorkers) }
-        -- Freeing a large graph takes seconds: a complete answer does not wait for it.
-        Observability.leaveAllocated true (core, res) answer
+        -- Freeing a large graph takes seconds: a complete answer does not wait for it unless memory is tight.
+        Observability.leaveAllocated (!Observability.memoryTight namedClasses.length) (core, res) answer
       else
         Observability.timed "coupled.crit_abox"
           (fun _ => coupledResolveCritABox core ix res abox numWorkers params namedClasses sig none)
