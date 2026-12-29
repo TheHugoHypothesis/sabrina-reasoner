@@ -2106,7 +2106,8 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
       (fun a b => ∀ i : Interpretation datatypeMap, p0.Models i → ∀ x, i.classes a x → i.classes b x)
       namedClasses s := by
   unfold classifyCoupledProblem at hcls
-  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq, par2IfSeq_eq,
+  simp -zeta only [Observability.timed_eq, Observability.emit_eq, Observability.leaveAllocated_eq,
+    Observability.outOfRoom_eq, Bool.or_false, Bool.false_eq_true, ite_false, par2IfSeq_eq,
     overlapCheck_eq] at hcls
   dsimp only at hcls
   have hmodels : (∃ i : Interpretation datatypeMap, p0.Models i) ↔

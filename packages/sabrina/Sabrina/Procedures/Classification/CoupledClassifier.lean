@@ -1471,7 +1471,7 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
                ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
                ("inconsistent", .bool r.2.2.1.inconsistent),
                ("log_steps", .nat r.2.2.2.size)])
-  if !res.state.saturated then none
+  if !res.state.saturated || Observability.outOfRoom 0 then none
   else
   let replay := fun (_ : Unit) => Observability.timed "coupled.sat_check"
     (fun _ => SatCheck.checkSatLog core auto? log)
@@ -1484,7 +1484,7 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
       equivalences := []
       directParents := []
     } }
-  else overlapCheck (decide (log.size ≥ 200000))
+  else overlapCheck (decide (log.size ≥ 200000) && !Observability.memoryTight log.size)
       (fun _ =>
         let chk := replay ()
         Observability.timed "coupled.sat_match" fun _ => SatCheck.checkSatStateMatches res.state chk) fun _ =>
@@ -1516,10 +1516,14 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)])
     else
+      if Observability.outOfRoom 0 then none
+      else
       let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
-      -- When an ABox individual is critical, check `ctxOk` before building `sharedRaw`
-      -- so we do not waste time building `sharedRaw` only to discard it.
-      par2IfSeq hasCritABox
+      if Observability.outOfRoom 0 then none
+      else
+      -- When an ABox individual is critical or memory is tight, check `ctxOk` before building `sharedRaw`
+      -- so we do not waste time or peak RAM building `sharedRaw` in parallel.
+      par2IfSeq (hasCritABox || Observability.memoryTight namedClasses.length)
         (fun _ => Observability.timed "coupled.certify_ctx"
           (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
         (fun _ => Observability.timed "coupled.shared_models"
@@ -1553,7 +1557,8 @@ def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers :
     | some (_, pRaw) =>
       let p0 := guardTopInclusions (tightenOwlRealRanges pRaw)
       if problemHasCustomData p0 then
-        let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000
+        let seqFirst := p0.tbox.length + p0.classAssertions.length + p0.objAssertions.length > 10000 ||
+          Observability.memoryTight p0.tbox.length
         let side := fun (name : String) (p : Unit → Problem) => Observability.timed name
           (fun _ => (classifyCoupledProblem (p ()) namedClasses numWorkers params).bind (·.pureHierarchy?))
           (fun r => [("answered", .bool r.isSome)])
