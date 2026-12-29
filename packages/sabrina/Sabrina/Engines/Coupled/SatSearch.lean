@@ -208,16 +208,19 @@ partial def searchWithBackups (c : CoreTBox p) (cache : CoupledSubGraphCache) (a
         goBack (some ({ b with log := #[] } :: rest, b.log.toList ++ [{ log with inPlace := false }])) (.incomplete, rem)
       | [] => (.incomplete, rem)
 
-/-- How many choices keep a state each before `searchWithBackups` takes over. It is no limit: the search is the same. -/
-def nestedChoices : Nat := 64
+/-- How many choices, and how many node copies across open choices, keep a state each before `searchWithBackups` takes
+over. Neither is a limit: the search is the same. -/
+def nestedChoices : Nat := 512
+def nestedNodeBudget : Nat := 131072
 
 /-- Internal loop returning the raw result so critical-ABox `.satCrit s` propagates out of
-    every recursive branching call without converting through `LocalGraph`. The first `nestedChoices` choices, one
-    inside the other, are nested calls; further ones, those of a large state, and all when memory gets tight are not.
-    In a large state the steps work in place (`ore_ont_15846`: 600,000 steps, 110,000 nodes). -/
+    every recursive branching call without converting through `LocalGraph`. The first nested choices, up to
+    `nestedChoices` and `nestedNodeBudget` node copies, are nested calls; further ones, those of a large state, and all
+    when memory gets tight are not. In a large state the steps work in place (`ore_ont_15846`: 600,000 steps, 110,000
+    nodes). -/
 partial def searchSatAuxRaw (c : CoreTBox p) (sctx : CoupledSearchCtx) (cache : CoupledSubGraphCache)
     (allowGraft : Bool) (budget : Nat) (s0 : SatState) (repairFuel made depth : Nat) : SatRawRes × Nat :=
-  if s0.rep.size ≥ 1024 || depth ≥ nestedChoices then
+  if s0.rep.size ≥ 1024 || depth ≥ nestedChoices || depth * s0.rep.size ≥ nestedNodeBudget then
     searchWithBackups c cache allowGraft [] [] { sctx, s := s0, budget, fuel := repairFuel, made, steps := 0 } 4 4
   else
     let search : SearchFn := fun sctx rem s fuel => searchSatAuxRaw c sctx cache allowGraft rem s fuel (labelsMade s)
