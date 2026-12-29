@@ -1264,15 +1264,32 @@ private theorem disjBalancedAux_pureNom :
     exact disjBalancedAux_pureNom fuel (Concept.disjPairs (c :: c2 :: rest))
       (disjPairs_pureNom (c :: c2 :: rest) hcs)
 
+private theorem oneOfRight_pureNom (inds : List Individual) : PureNomConcept (Concept.oneOfRight inds) := by
+  induction inds with
+  | nil => simp [PureNomConcept, Concept.oneOfRight, Concept.coreClasses,
+      Concept.dataLiteralsOf, Concept.dataRangesOf, Concept.countedRoles]
+  | cons a rest ih =>
+    cases rest with
+    | nil => simp [PureNomConcept, Concept.oneOfRight, Concept.coreClasses,
+        Concept.dataLiteralsOf, Concept.dataRangesOf, Concept.countedRoles]
+    | cons b tl =>
+      exact pureNomConcept_disj
+        (by simp [PureNomConcept, Concept.coreClasses, Concept.dataLiteralsOf,
+          Concept.dataRangesOf, Concept.countedRoles])
+        ih
+
 private theorem Concept.oneOf_ok (inds : List Individual) :
     (Concept.oneOf inds).coreClasses = true ∧
     (Concept.oneOf inds).dataLiteralsOf = [] ∧
     (Concept.oneOf inds).dataRangesOf = [] ∧
-    (Concept.oneOf inds).countedRoles = [] :=
-  disjBalancedAux_pureNom inds.length (inds.map fun a => .nom a true) fun c hc => by
-    obtain ⟨a, _, rfl⟩ := List.mem_map.mp hc
-    simp [PureNomConcept, Concept.coreClasses, Concept.dataLiteralsOf,
-      Concept.dataRangesOf, Concept.countedRoles]
+    (Concept.oneOf inds).countedRoles = [] := by
+  unfold Concept.oneOf
+  split
+  · exact oneOfRight_pureNom inds
+  · exact disjBalancedAux_pureNom inds.length (inds.map fun a => .nom a true) fun c hc => by
+      obtain ⟨a, _, rfl⟩ := List.mem_map.mp hc
+      simp [PureNomConcept, Concept.coreClasses, Concept.dataLiteralsOf,
+        Concept.dataRangesOf, Concept.countedRoles]
 
 private def ConceptOK (o : Ontology) (c : Concept) : Prop :=
   c.coreClasses = true ∧

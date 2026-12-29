@@ -660,8 +660,15 @@ theorem certNominals_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
   · intro v hv hnom j hj m s d hnd ρ u huAct hin hs
     have h1 := array_all_sound (hvOk v hv).1 j ((hll v hv j).mpr hj)
     have hnomB := (hasPosNomArr_iff c (hll v hv)).mpr hnom
+    have hincNe : (st.inn.getD v #[]).isEmpty = false := by
+      cases hne : (st.inn.getD v #[]).isEmpty with
+      | false => rfl
+      | true =>
+        have hsz : (st.inn.getD v #[]).size = 0 := by simpa [Array.isEmpty] using hne
+        have hlt : 0 < (st.inn.getD v #[]).toList.length := List.length_pos_of_mem hin
+        rw [Array.length_toList] at hlt; omega
     rw [hnd] at h1
-    simp only [hnomB, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
+    simp only [hnomB, hincNe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h1
     have h2 := array_all_sound h1 (ρ, u) hin
     have huActB : isActive st crit u = true := isActive_iff.mpr huAct
     have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hs)

@@ -247,13 +247,6 @@ def certNominals (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Arr
       let edges := st.out.getD v #[]
       let inc := st.inn.getD v #[]
       let hasNomV := hasPosNomArr c st v
-      let rCanon? : Option Nat := ll.foldl (fun acc jn =>
-        match t.nodes.getD jn .top with
-        | .atom (.nom _ true) =>
-          match st.nodeOf[jn]? with
-          | some r => some (match acc with | none => r | some b => min b r)
-          | none => acc
-        | _ => acc) none
       let labelsOk := ll.all fun j =>
         match t.nodes.getD j .top with
         | .atom (.nom _ true) =>
@@ -272,9 +265,16 @@ def certNominals (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Arr
             | none => false
             | some r => isActive st crit r
         | .max _ s d =>
-          if !hasNomV then true
+          if !hasNomV || inc.isEmpty then true
           else
             let dualD? := t.lookup (c.concept d).dual
+            let rCanon? : Option Nat := ll.foldl (fun acc jn =>
+              match t.nodes.getD jn .top with
+              | .atom (.nom _ true) =>
+                match st.nodeOf[jn]? with
+                | some r => some (match acc with | none => r | some b => min b r)
+                | none => acc
+              | _ => acc) none
             inc.all (fun p =>
               !isActive st crit p.2 ||
               !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||

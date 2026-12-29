@@ -97,8 +97,15 @@ def Concept.disjBalancedAux : Nat → List Concept → Concept
   | 0, c :: cs => cs.foldl .disj c
   | fuel + 1, cs => Concept.disjBalancedAux fuel (Concept.disjPairs cs)
 
+/-- Right-nested disjunction for short enumerations (preserves 1-step atomic branching). -/
+def Concept.oneOfRight : List Individual → Concept
+  | [] => .bottom
+  | [a] => .nom a true
+  | a :: rest => .disj (.nom a true) (Concept.oneOfRight rest)
+
 def Concept.oneOf (inds : List Individual) : Concept :=
-  Concept.disjBalancedAux inds.length (inds.map fun a => .nom a true)
+  if inds.length ≤ 8 then Concept.oneOfRight inds
+  else Concept.disjBalancedAux inds.length (inds.map fun a => .nom a true)
 
 def Concept.hasValue (role : OrientedRole) (individual : Individual) : Concept :=
   .some role (.nom individual true)

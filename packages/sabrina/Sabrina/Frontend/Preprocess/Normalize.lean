@@ -120,16 +120,33 @@ private theorem disjBalancedAux_holds_iff (i : Interpretation dm) (x : i.Object)
     exact (disjBalancedAux_holds_iff i x fuel (Concept.disjPairs (c :: c2 :: rest))).trans
       (disjPairs_holds_iff i x (c :: c2 :: rest))
 
+private theorem oneOfRight_holds_iff (i : Interpretation dm) (x : i.Object)
+    (inds : List Individual) :
+    (∃ a ∈ inds, i.individuals a = x) ↔ SROIQD.holds i x (Concept.oneOfRight inds) := by
+  induction inds with
+  | nil => simp [Concept.oneOfRight, SROIQD.holds]
+  | cons ind tail ih =>
+    cases tail with
+    | nil =>
+      simp only [Concept.oneOfRight, SROIQD.holds, List.mem_singleton, exists_eq_left]
+      exact eq_comm
+    | cons ind2 tail2 =>
+      simp only [Concept.oneOfRight, SROIQD.holds, List.mem_cons, exists_eq_or_imp] at ih ⊢
+      exact or_congr eq_comm ih
+
 private theorem oneOf_holds_iff (i : Interpretation dm) (x : i.Object)
     (inds : List Individual) :
     (∃ a ∈ inds, i.individuals a = x) ↔ SROIQD.holds i x (Concept.oneOf inds) := by
-  rw [Concept.oneOf, disjBalancedAux_holds_iff]
-  constructor
-  · rintro ⟨a, ha, hax⟩
-    exact ⟨.nom a true, List.mem_map.mpr ⟨a, ha, rfl⟩, hax.symm⟩
-  · rintro ⟨c, hc, hholds⟩
-    obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hc
-    exact ⟨a, ha, hholds.symm⟩
+  unfold Concept.oneOf
+  split
+  · exact oneOfRight_holds_iff i x inds
+  · rw [disjBalancedAux_holds_iff]
+    constructor
+    · rintro ⟨a, ha, hax⟩
+      exact ⟨.nom a true, List.mem_map.mpr ⟨a, ha, rfl⟩, hax.symm⟩
+    · rintro ⟨c, hc, hholds⟩
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hc
+      exact ⟨a, ha, hholds.symm⟩
 
 section Lowering
 
