@@ -174,6 +174,7 @@ import Proofs.Procedures.Classification.FastConsistencySound
 import Proofs.Procedures.Classification.Hierarchy
 import Proofs.Procedures.Classification.HierarchyBuild
 import Proofs.Procedures.Classification.KnownPossible
+import Proofs.Procedures.Classification.ModularClassifier
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Procedures.Classification.Taxonomy
 import Proofs.Procedures.Validation.SpecDL
