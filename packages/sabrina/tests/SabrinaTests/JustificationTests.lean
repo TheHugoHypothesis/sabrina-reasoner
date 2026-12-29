@@ -229,4 +229,66 @@ private def minorRule : SWRL.SWRLRule := {
   | some r => r.holds && r.complete && r.minimal.length == 1 && r.minimal.all (·.length == 4)
   | none => false
 
+-- 15. Counting over undefined datatypes (both finite-cell interactions and pure cardinality clashes)
+#guard
+  let o : Ontology := [
+    .classAssertion (.dataMin 2 "ex:p" (.datatype "ex:T")) (.named "ex:a"),
+    .classAssertion (.dataMax 1 "ex:p" (.datatype "ex:T")) (.named "ex:a")]
+  match explainInconsistencyRuntime o none with
+  | some r => r.holds && r.complete && r.minimal.length == 1 && r.minimal.all (·.length == 2)
+  | none => false
+
+#guard
+  let o : Ontology := [
+    .classAssertion (.dataExact 2 "ex:p" (.datatype "ex:T")) (.named "ex:a"),
+    .classAssertion (.dataExact 2 "ex:p" (.complement (.datatype "ex:T"))) (.named "ex:a"),
+    .classAssertion (.dataMax 3 "ex:p" (.datatype literalDatatype)) (.named "ex:a")]
+  match explainInconsistencyRuntime o none with
+  | some r => r.holds && r.complete && r.minimal.length == 1 && r.minimal.all (·.length == 3)
+  | none => false
+
+#guard
+  let o : Ontology := [
+    .functionalDataProperty "ex:p",
+    .classAssertion (.dataMin 2 "ex:p" (.datatype "ex:T")) (.named "ex:a")]
+  match explainInconsistencyRuntime o none with
+  | some r => r.holds && r.complete && r.minimal.length == 1 && r.minimal.all (·.length == 2)
+  | none => false
+
+#guard
+  let boolT : DataRange := .intersection (.datatype "ex:T") (.datatype (Datatypes.xsd "boolean"))
+  let boolNotT : DataRange := .intersection (.complement (.datatype "ex:T")) (.datatype (Datatypes.xsd "boolean"))
+  let intNotT : DataRange := .intersection (.complement (.datatype "ex:T")) (.datatype (Datatypes.xsd "integer"))
+  let oUnsat1 : Ontology := [.classAssertion (.dataMin 3 "ex:p" boolT) (.named "ex:a")]
+  let oUnsat2 : Ontology := [
+    .classAssertion (.dataMin 2 "ex:p" boolT) (.named "ex:a"),
+    .classAssertion (.dataSome "ex:p" boolNotT) (.named "ex:a")]
+  let oSat : Ontology := [
+    .classAssertion (.dataMin 2 "ex:p" boolT) (.named "ex:a"),
+    .classAssertion (.dataSome "ex:p" intNotT) (.named "ex:a")]
+  match explainInconsistencyRuntime oUnsat1 none,
+        explainInconsistencyRuntime oUnsat2 none,
+        explainInconsistencyRuntime oSat none with
+  | some r1, some r2, some r3 =>
+    r1.holds && r1.complete && r1.minimal == [oUnsat1] &&
+    r2.holds && r2.complete && r2.minimal.length == 1 && r2.minimal.all (·.length == 2) &&
+    !r3.holds && r3.complete && r3.minimal.isEmpty
+  | _, _, _ => false
+
+-- 16. More than 6 undefined datatypes: chain of 8 undefined datatypes `T1 ⊑ T2 ⊑ ... ⊑ T8`
+--     with `DataMin 2 :p T1` and `DataMax 1 :p T8` requires all 9 axioms; dropping any one is SAT
+#guard
+  let chain : Ontology := (List.range 7).map fun k =>
+    .classAssertion (.dataAll "ex:p" (.union (.complement (.datatype s!"ex:T{k + 1}"))
+      (.datatype s!"ex:T{k + 2}"))) (.named "ex:a")
+  let lo : Axiom := .classAssertion (.dataMin 2 "ex:p" (.datatype "ex:T1")) (.named "ex:a")
+  let hi : Axiom := .classAssertion (.dataMax 1 "ex:p" (.datatype "ex:T8")) (.named "ex:a")
+  let oUnsat : Ontology := lo :: hi :: chain
+  let oSat : Ontology := lo :: chain
+  match explainInconsistencyRuntime oUnsat none, explainInconsistencyRuntime oSat none with
+  | some rU, some rS =>
+    rU.holds && rU.complete && rU.minimal.length == 1 && rU.minimal.all (·.length == 9) &&
+    !rS.holds && rS.complete && rS.minimal.isEmpty
+  | _, _ => false
+
 end SabrinaTests.JustificationTests

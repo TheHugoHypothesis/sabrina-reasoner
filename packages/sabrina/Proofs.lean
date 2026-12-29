@@ -231,6 +231,7 @@ import Proofs.Services.ABox.RuntimeComplete
 import Proofs.Services.ABox.SWRLAbstraction
 import Proofs.Services.ABox.SWRLMaterialize
 import Proofs.Services.ABox.SubDataComplete
+import Proofs.Services.Explain.FreeDataDecision
 import Proofs.Services.Explain.FreeDatatypes
 import Proofs.Services.Explain.Justification
 import Proofs.Services.Explain.MinimalSets

@@ -108,4 +108,19 @@ private def explainJusts (axs : List String) (q? : Option String) : String × Op
       hasSubstr js "DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#float>"
   | none => false
 
+-- Counting over an invalid restriction in `--explain` (both UNSAT and SAT)
+#guard
+  let axs : List String := [
+    s!"ClassAssertion(DataMinCardinality(2 :size {badBound}) :a)",
+    s!"ClassAssertion(DataMaxCardinality(1 :size {badBound}) :a)"]
+  let (v, lv, js) := explainJusts axs none
+  v == "EXPLAINED" && lv == some false &&
+    !hasSubstr js "urn:sabrina:unknown-restriction:" &&
+    hasSubstr js "DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#float>"
+
+#guard
+  let axs : List String := [s!"ClassAssertion(DataMinCardinality(2 :size {badBound}) :a)"]
+  let (v, lv, _) := explainJusts axs none
+  v == "SATISFIABLE" && lv == some false
+
 end SabrinaTests.InvalidRestrictionTests

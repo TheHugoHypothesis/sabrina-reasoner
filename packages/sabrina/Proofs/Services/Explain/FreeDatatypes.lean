@@ -1,5 +1,6 @@
 import Sabrina.Services.Explain.FreeDatatypes
 import Proofs.Services.Rules.SWRLReduction.RuledForm
+import Proofs.Services.Explain.FreeDataDecision
 
 /-! Proofs about `Sabrina.Services.Explain.FreeDatatypes`. -/
 
@@ -379,6 +380,14 @@ theorem freeSolve_exact {solve : Ontology → Option Bool} {rules : List SWRLRul
     · rename_i hb
       cases h
       exact hsolve _ _ hb
-    · exact freeCases_exact hsolve h
+    · split at h
+      · rename_i hrules
+        split at h
+        · rename_i hdec
+          cases h
+          rw [List.isEmpty_iff.mp hrules, SatR, SWRL.satisfiableWithRules_nil_iff]
+          exact FreeDataDecision.decideWithFreeDatatypes_iff hdec
+        · exact freeCases_exact hsolve h
+      · exact freeCases_exact hsolve h
 
 end Sabrina.OWL2.Justification

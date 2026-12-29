@@ -1,4 +1,5 @@
 import Sabrina.Services.Rules.SWRLReduction.RuledForm
+import Sabrina.Services.Explain.FreeDataDecision
 
 /-!
 # Datatypes without a definition
@@ -220,13 +221,23 @@ def solveFree (solve : Ontology → Option Bool) (rules : List SWRLRule) (L : Li
 def addDefs (o : Ontology) (ts : List IRI) (d : IRI → DataRange) : Ontology :=
   ts.foldl (fun o t => addDef o t (d t)) o
 
-/-- Definitions for all of `ts` at once: the same for each, then one datatype apart from the rest.
-    Their number is linear in `ts`. -/
-def simpleDefinitions (ts : List IRI) (half : DataRange) : List (IRI → DataRange) :=
+/-- Pairwise-disjoint infinite rational intervals above `base`, one per datatype in `ts`. -/
+def disjointSlices (ts : List IRI) (base : Rat) (u : IRI) : DataRange :=
+  let idx := ((ts.zipIdx.find? fun (t, _) => t == u).map Prod.snd).getD 0
+  let lo : Rat := base + (2 * idx : Nat)
+  let hi : Rat := lo + 1
+  let facet (name : String) (q : Rat) : List Facet :=
+    ((valueToLiteral? (.number q)).map fun l => ⟨xsd name, l⟩).toList
+  .restriction owlRational (facet "minInclusive" lo ++ facet "maxExclusive" hi)
+
+/-- Definitions for all of `ts` at once: the same for each, pairwise-disjoint infinite slices,
+    then one datatype apart from the rest. Their number is linear in `ts`. -/
+def simpleDefinitions (ts : List IRI) (half : DataRange) (base : Rat := 1000) :
+    List (IRI → DataRange) :=
   [fun _ => noValues, fun _ => allValues, fun _ => half] ++
-    if ts.length ≤ 1 then [] else ts.flatMap fun t =>
+    (if ts.length ≤ 1 then [] else disjointSlices ts base :: ts.flatMap fun t =>
       [fun u => if u == t then allValues else noValues,
-       fun u => if u == t then noValues else allValues]
+       fun u => if u == t then noValues else allValues])
 
 /-- The literals of `o`, with both Boolean values where it uses `xsd:boolean`. -/
 def literalsOf (o : Ontology) : List Literal :=
@@ -252,12 +263,19 @@ def freeSolve (solve : Ontology → Option Bool) (rules : List SWRLRule) (o : On
     let numbers := axiomsEndpoints o ++ L.filterMap fun l => match decodeLiteral l with
       | some (.number q) => some q
       | _ => none
-    let half := halving (numbers.eraseDups.take 16)
-      (L.foldl (fun n l => max n l.lexical.length) 0)
-    if (simpleDefinitions ts half).any fun d => solve (addDefs o ts d) == some true then some true
+    let qs := numbers.eraseDups.take 16
+    let half := halving qs (L.foldl (fun n l => max n l.lexical.length) 0)
+    let base : Rat := qs.foldl (fun m q => if m ≤ q then q else m) 0 + 1000
+    if (simpleDefinitions ts half base).any fun d => solve (addDefs o ts d) == some true then
+      some true
     else match solve o with
       | some b => some b
-      | none => freeCases solve rules (splitOn L ts) half ts o
+      | none =>
+        if rules.isEmpty then
+          match FreeDataDecision.decideWithFreeDatatypes? o with
+          | some b => some b
+          | none => freeCases solve rules (splitOn L ts) half ts o
+        else freeCases solve rules (splitOn L ts) half ts o
 where
   /-- The expensive steps of `freeSolve`. -/
   freeCases (solve : Ontology → Option Bool) (rules : List SWRLRule) (L : List Literal)
