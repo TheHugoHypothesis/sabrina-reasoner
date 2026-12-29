@@ -37,7 +37,9 @@ structure TableCanon (t : Table) : Prop where
     no keys, role chains of length ≥ 2, and all interned/problem IRIs are core (non-reserved). -/
 structure CoreProblem (c : CoreTBox p) : Prop where
   canon : TableCanon c.table
-  noKeys : p.keys = []
+  keysCore : ∀ k ∈ p.keys,
+    (∀ r ∈ k.objProps, isCoreObjPropIRI r.1 = true) ∧
+    (∀ dp ∈ k.dataProps, isCoreDataPropIRI dp = true)
   chainsGe2 : ∀ ch ∈ p.chains, ch.body.length ≥ 2
   chainsInterned : ∀ ch ∈ p.chains,
     (c.table.lookupRole (ch.head, false)).isSome ∧
@@ -284,6 +286,12 @@ theorem Covers.congr {c : CoreTBox p} {lab lab' : Std.HashSet Nat} {k : Nat} (h 
 theorem Covers.mem {c : CoreTBox p} {lab : Std.HashSet Nat} {k : Nat} (h : Covers c lab k) {e : Nat × Nat}
     (he : e ∈ c.tbox.toList) (hsub : PosSubterm c.table e.1 k) (hne : e.1 ≠ k) : k ∈ lab :=
   h.elim id fun h => absurd (h.1 e he hsub) hne
+
+/-- Per-node solved data edges from `solveDataCSP`. -/
+def nodeDataSol (c : CoreTBox p) (st : State) (v : Nat) : List DataEdge :=
+  let ds := nodeData c.table st v
+  if ds.isEmpty then []
+  else (solveDataCSP (mkSubjectsDataCSP p [(0, ds)] [])).getD []
 
 /-- Local closure specification of a saturated graph `(st, crit)` on its active
     (non-critical, non-clashed) subgraph. -/
@@ -607,6 +615,19 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
         ∀ e ∈ (st.out.getD u #[]).toList,
           ¬ (c.index.inverse.getD ρ ρ ∈ (c.index.superRoles.getD e.role #[]).toList ∧
              ja ∈ st.labels.getD e.target {}))
+  -- 9. HasKey closure on distinct active nodes
+  keysClosed : ∀ k ∈ p.keys, ∀ u v, ActiveNode st crit u → ActiveNode st crit v → u ≠ v →
+    (∃ nd ∈ st.labels.getD u {}, c.concept nd = k.cls.dual) ∨
+    (∃ nd ∈ st.labels.getD v {}, c.concept nd = k.cls.dual) ∨
+    (∃ dp ∈ k.dataProps, ∀ val : Value,
+      ¬ ((dp, 0, val) ∈ nodeDataSol c st u ∧ (dp, 0, val) ∈ nodeDataSol c st v)) ∨
+    (∃ r ∈ k.objProps, ¬ AffectedRole p r ∧
+      ∃ ρ, c.table.lookupRole r = some ρ ∧
+        ∀ w, ActiveNode st crit w →
+          ρ ∉ st.loops.getD w {} ∧
+          (∀ e ∈ (st.out.getD w #[]).toList,
+            ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+            ρ ∉ (c.index.superRoles.getD (c.index.inverse.getD e.role e.role) #[]).toList))
 
 /-- Root condition for the tree unravelling at `v₀`: every existential label of `v₀` is witnessed
     by a self-loop or an outgoing edge (the root has no parent, so `PredSome` cannot be used there). -/

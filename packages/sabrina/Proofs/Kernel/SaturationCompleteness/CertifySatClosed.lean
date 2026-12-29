@@ -540,7 +540,7 @@ theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
   dsimp only at h
   rw [parAnd5_eq] at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, hlb2⟩, ⟨hnm, hdt⟩⟩, ⟨⟨htb, hta⟩, hab⟩⟩
+  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, hlb2⟩, ⟨hnm, hdt⟩⟩, ⟨⟨⟨htb, hta⟩, hab⟩, hky⟩⟩
   obtain ⟨hs1, hs2, hs3, hs4, hs5, hs6, hs7, hnoWf, hlabB, hrepL, htopL, hllIff⟩ :=
     certSizesAndNodes_sound c hsn
   obtain ⟨houtWf, hgrpEq, hactOut⟩ := certEdges_sound c hed
@@ -557,6 +557,7 @@ theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
   have htAnte := certTBoxAnteD_sound c hdualOpt hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
+  have hkeys := certKeys_sound c hcore haff hky
   exact {
     labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
     loopsSize := hs5, clashedSize := hs6, critSize := hs7, nodeOfWf := hnoWf
@@ -578,6 +579,7 @@ theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     tboxAnteHandled := htAnte, tboxTold := htTold, tboxConj := htConj, tboxDisj := htDisj
     tboxExist := htExist, tboxSelf := htSelf, tboxNomSeeded := htNom
     aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
+    keysClosed := hkeys
   }
 
 /-- Soundness of `certifySatClosedWith` given verified `posSet`, `affSet`, `auto?`, `nomTbl`. -/
@@ -595,7 +597,7 @@ theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
   dsimp only at h
   rw [parAnd5_eq] at h
   simp only [Bool.and_eq_true] at h
-  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, hlb2⟩, ⟨hnm, hdt⟩⟩, ⟨⟨htb, hta⟩, hab⟩⟩
+  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, hlb2⟩, ⟨hnm, hdt⟩⟩, ⟨⟨⟨htb, hta⟩, hab⟩, hky⟩⟩
   obtain ⟨hs1, hs2, hs3, hs4, hs5, hs6, hs7, hnoWf, hlabB, hrepL, htopL, hllIff⟩ :=
     certSizesAndNodes_sound c hsn
   obtain ⟨houtWf, hgrpEq, hactOut⟩ := certEdges_sound c hed
@@ -612,6 +614,7 @@ theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
     certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
   have htAnte := certTBoxAnte_sound c hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
+  have hkeys := certKeys_sound c hcore haff hky
   exact {
     labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
     loopsSize := hs5, clashedSize := hs6, critSize := hs7, nodeOfWf := hnoWf
@@ -633,6 +636,7 @@ theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
     tboxAnteHandled := htAnte, tboxTold := htTold, tboxConj := htConj, tboxDisj := htDisj
     tboxExist := htExist, tboxSelf := htSelf, tboxNomSeeded := htNom
     aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
+    keysClosed := hkeys
   }
 
 /-- Soundness of the O(|active graph|) closure certifier: whenever `certifySatClosed` returns

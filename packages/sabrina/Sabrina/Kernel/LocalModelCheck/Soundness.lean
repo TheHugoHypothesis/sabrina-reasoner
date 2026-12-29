@@ -60,7 +60,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
     match ctx.auto? with
     | some auto => buildLocalAllVis c c.index ctx g locInn locTbl auto
     | none => {}
-  have ⟨hg1, hnodesOk⟩ := Bool.and_eq_true_iff.mp hg
+  have ⟨hg0, hkeysOk⟩ := Bool.and_eq_true_iff.mp hg
+  have ⟨hg1, hnodesOk⟩ := Bool.and_eq_true_iff.mp hg0
   have ⟨hg2, hchainExistOk⟩ := Bool.and_eq_true_iff.mp hg1
   have ⟨hg3, hchainAllOk⟩ := Bool.and_eq_true_iff.mp hg2
   have ⟨hg4, hlocCanonOk⟩ := Bool.and_eq_true_iff.mp hg3
@@ -3243,6 +3244,175 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           rw [hout_ge uL huLlt, Array.toList_map, List.mem_map] at he
           obtain ⟨e₀, he₀, rfl⟩ := he
           exact hout e₀ he₀
+    keysClosed := by
+      intro k hk u v hu hv hne
+      have hneKeys : p.keys.isEmpty = false := by
+        cases hpk : p.keys with
+        | nil => rw [hpk] at hk; cases hk
+        | cons _ _ => rfl
+      rw [hneKeys, Bool.false_or] at hkeysOk
+      unfold checkLocalKeys at hkeysOk
+      rw [hneKeys] at hkeysOk
+      simp only [Bool.false_eq_true, ↓reduceIte] at hkeysOk
+      have hkOk := List.all_eq_true.mp hkeysOk k hk
+      have hsolLt : ∀ w < n, nodeDataSol c (graftState st g) w = nodeDataSol c st w := by
+        intro w hwlt
+        unfold nodeDataSol
+        rw [nodeData_graft_lt c.table hcl.labelListSize hwlt]
+      have hsolGe : ∀ u₀ < m, nodeDataSol c (graftState st g) (n + u₀) = localNodeDataSol c g u₀ := by
+        intro u₀ hu₀
+        unfold nodeDataSol localNodeDataSol
+        rw [nodeData_graft_ge c.table hcl.labelListSize hgllS hu₀]
+      split at hkOk
+      · rename_i hObj
+        right; right; right
+        obtain ⟨r, hrMem, hrOk⟩ := List.any_eq_true.mp hObj
+        cases hlk : c.table.lookupRole r with
+        | none => rw [hlk] at hrOk; cases hrOk
+        | some ρ =>
+          rw [hlk] at hrOk
+          obtain ⟨h12, hlocNo⟩ := Bool.and_eq_true_iff.mp hrOk
+          obtain ⟨hnaff, hstNo⟩ := Bool.and_eq_true_iff.mp h12
+          have hspec := Table.lookupRole_spec hlk
+          have hρlt := Table.lt_of_getElem? hspec
+          have hreq := c.role_eq_of_getElem? hspec
+          refine ⟨r, hrMem, by rw [← hreq]; exact not_affected_of_not_mem_affSet c hcore haffOk hρlt (by simpa using hnaff),
+            ρ, hlk, fun w hw => ?_⟩
+          rcases (hact_iff w).mp hw with ⟨hwlt, hwSt, _⟩ | ⟨hwge, hwlt⟩
+          · rw [hlo_lt w hwlt, hout_lt w hwlt]
+            exact noRoleAnywhere_sound hstNo w hwSt
+          · obtain ⟨u₀, hu₀, rfl⟩ : ∃ u₀ < m, w = n + u₀ := ⟨w - n, by omega, by omega⟩
+            rw [hlo_ge u₀ hu₀, hout_ge u₀ hu₀]
+            have hl1 := allRange_sound hlocNo u₀ hu₀
+            obtain ⟨hlo, hout⟩ := Bool.and_eq_true_iff.mp hl1
+            refine ⟨fun hmem => (by rw [Std.HashSet.contains_iff_mem.mpr hmem] at hlo; cases hlo), fun e he => ?_⟩
+            rw [Array.toList_map, List.mem_map] at he
+            obtain ⟨e₀, he₀, rfl⟩ := he
+            have hl2 := array_all_sound hout e₀ he₀
+            obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp hl2
+            exact ⟨fun hmem => (by simp only [toWitnessEdge] at hmem; rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hmem)] at ha; cases ha),
+                   fun hmem => (by simp only [toWitnessEdge] at hmem; rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hmem)] at hb; cases hb)⟩
+      · simp only [Bool.and_eq_true] at hkOk
+        obtain ⟨⟨⟨⟨hstCov, hlocCov⟩, hstSt⟩, hstLoc⟩, hlocLoc⟩ := hkOk
+        have hstRuled : ∀ w < n, (
+            (match c.table.lookup k.cls.dual with
+             | some nd => (st.labels.getD w {}).contains nd
+             | none => false) ||
+            k.dataProps.any fun dp =>
+              (nodeData c.table st w).isEmpty ||
+              !(nodeDataSol c st w).any fun e => e.1 == dp && e.2.1 == 0) = true →
+            (∃ nd ∈ (graftState st g).labels.getD w {}, c.concept nd = k.cls.dual) ∨
+            (∃ dp ∈ k.dataProps, ∀ val : Value, (dp, 0, val) ∉ nodeDataSol c (graftState st g) w) := by
+          intro w hwlt hwR
+          rcases Bool.or_eq_true_iff.mp hwR with hcls | hdpAny
+          · left
+            cases hlk : c.table.lookup k.cls.dual with
+            | none => rw [hlk] at hcls; cases hcls
+            | some nd =>
+              rw [hlk] at hcls
+              exact ⟨nd, (hlab_lt w hwlt).symm ▸ Std.HashSet.contains_iff_mem.mp hcls,
+                c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+          · right
+            obtain ⟨dp, hdpMem, hdpOk⟩ := List.any_eq_true.mp hdpAny
+            refine ⟨dp, hdpMem, fun val hval => ?_⟩
+            rw [hsolLt w hwlt] at hval
+            rcases Bool.or_eq_true_iff.mp hdpOk with hempty | hnoEdge
+            · simp only [nodeDataSol, hempty, ↓reduceIte, List.not_mem_nil] at hval
+            · have hany : (nodeDataSol c st w).any (fun e => e.1 == dp && e.2.1 == 0) = true :=
+                List.any_eq_true.mpr ⟨(dp, 0, val), hval, by simp⟩
+              rw [hany] at hnoEdge; cases hnoEdge
+        have hlocRuled : ∀ u₀ < m, (
+            (match c.table.lookup k.cls.dual with
+             | some nd => (g.labels.getD u₀ {}).contains nd
+             | none => false) ||
+            k.dataProps.any fun dp =>
+              (localNodeData c.table g u₀).isEmpty ||
+              !(localNodeDataSol c g u₀).any fun e => e.1 == dp && e.2.1 == 0) = true →
+            (∃ nd ∈ (graftState st g).labels.getD (n + u₀) {}, c.concept nd = k.cls.dual) ∨
+            (∃ dp ∈ k.dataProps, ∀ val : Value, (dp, 0, val) ∉ nodeDataSol c (graftState st g) (n + u₀)) := by
+          intro u₀ hu₀ huR
+          rcases Bool.or_eq_true_iff.mp huR with hcls | hdpAny
+          · left
+            cases hlk : c.table.lookup k.cls.dual with
+            | none => rw [hlk] at hcls; cases hcls
+            | some nd =>
+              rw [hlk] at hcls
+              exact ⟨nd, (hlab_ge u₀ hu₀).symm ▸ Std.HashSet.contains_iff_mem.mp hcls,
+                c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+          · right
+            obtain ⟨dp, hdpMem, hdpOk⟩ := List.any_eq_true.mp hdpAny
+            refine ⟨dp, hdpMem, fun val hval => ?_⟩
+            rw [hsolGe u₀ hu₀] at hval
+            rcases Bool.or_eq_true_iff.mp hdpOk with hempty | hnoEdge
+            · simp only [localNodeDataSol, hempty, ↓reduceIte, List.not_mem_nil] at hval
+            · have hany : (localNodeDataSol c g u₀).any (fun e => e.1 == dp && e.2.1 == 0) = true :=
+                List.any_eq_true.mpr ⟨(dp, 0, val), hval, by simp⟩
+              rw [hany] at hnoEdge; cases hnoEdge
+        rcases (hact_iff u).mp hu with ⟨hult, huSt, huNd⟩ | ⟨huge, hult⟩ <;>
+          rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNd⟩ | ⟨hvge, hvlt⟩
+        · have hu1 := allRange_sound hstCov u hult
+          rw [isActiveB_iff.mpr huSt, huNd] at hu1; simp only [Bool.not_true, Bool.false_or] at hu1
+          rcases Bool.or_eq_true_iff.mp hu1 with huC | huR
+          · have hv1 := allRange_sound hstCov v hvlt
+            rw [isActiveB_iff.mpr hvSt, hvNd] at hv1; simp only [Bool.not_true, Bool.false_or] at hv1
+            rcases Bool.or_eq_true_iff.mp hv1 with hvC | hvR
+            · have hp := array_all_sound (array_all_sound hstSt u (mem_of_arrayContainsSetC huC)) v (mem_of_arrayContainsSetC hvC)
+              rw [beq_false_of_ne hne, Bool.false_or] at hp
+              obtain ⟨dp, hdpMem, hdisj⟩ := List.any_eq_true.mp hp
+              exact .inr (.inr (.inl ⟨dp, hdpMem, fun val ⟨h1, h2⟩ =>
+                dataEdgesDisjoint_sound hdisj val ⟨hsolLt u hult ▸ h1, hsolLt v hvlt ▸ h2⟩⟩))
+            · rcases hstRuled v hvlt hvR with hc | ⟨dp, hdp, hno⟩
+              · exact .inr (.inl hc)
+              · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.2⟩))
+          · rcases hstRuled u hult huR with hc | ⟨dp, hdp, hno⟩
+            · exact .inl hc
+            · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.1⟩))
+        · obtain ⟨v₀, hv₀, rfl⟩ : ∃ v₀ < m, v = n + v₀ := ⟨v - n, by omega, by omega⟩
+          have hu1 := allRange_sound hstCov u hult
+          rw [isActiveB_iff.mpr huSt, huNd] at hu1; simp only [Bool.not_true, Bool.false_or] at hu1
+          rcases Bool.or_eq_true_iff.mp hu1 with huC | huR
+          · rcases Bool.or_eq_true_iff.mp (allRange_sound hlocCov v₀ hv₀) with hvC | hvR
+            · have hp := array_all_sound (array_all_sound hstLoc u (mem_of_arrayContainsSetC huC)) v₀ (mem_of_arrayContainsSetC hvC)
+              obtain ⟨dp, hdpMem, hdisj⟩ := List.any_eq_true.mp hp
+              exact .inr (.inr (.inl ⟨dp, hdpMem, fun val ⟨h1, h2⟩ =>
+                dataEdgesDisjoint_sound hdisj val ⟨hsolLt u hult ▸ h1, hsolGe v₀ hv₀ ▸ h2⟩⟩))
+            · rcases hlocRuled v₀ hv₀ hvR with hc | ⟨dp, hdp, hno⟩
+              · exact .inr (.inl hc)
+              · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.2⟩))
+          · rcases hstRuled u hult huR with hc | ⟨dp, hdp, hno⟩
+            · exact .inl hc
+            · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.1⟩))
+        · obtain ⟨u₀, hu₀, rfl⟩ : ∃ u₀ < m, u = n + u₀ := ⟨u - n, by omega, by omega⟩
+          have hv1 := allRange_sound hstCov v hvlt
+          rw [isActiveB_iff.mpr hvSt, hvNd] at hv1; simp only [Bool.not_true, Bool.false_or] at hv1
+          rcases Bool.or_eq_true_iff.mp (allRange_sound hlocCov u₀ hu₀) with huC | huR
+          · rcases Bool.or_eq_true_iff.mp hv1 with hvC | hvR
+            · have hp := array_all_sound (array_all_sound hstLoc v (mem_of_arrayContainsSetC hvC)) u₀ (mem_of_arrayContainsSetC huC)
+              obtain ⟨dp, hdpMem, hdisj⟩ := List.any_eq_true.mp hp
+              exact .inr (.inr (.inl ⟨dp, hdpMem, fun val ⟨h1, h2⟩ =>
+                dataEdgesDisjoint_sound hdisj val ⟨hsolLt v hvlt ▸ h2, hsolGe u₀ hu₀ ▸ h1⟩⟩))
+            · rcases hstRuled v hvlt hvR with hc | ⟨dp, hdp, hno⟩
+              · exact .inr (.inl hc)
+              · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.2⟩))
+          · rcases hlocRuled u₀ hu₀ huR with hc | ⟨dp, hdp, hno⟩
+            · exact .inl hc
+            · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.1⟩))
+        · obtain ⟨u₀, hu₀, rfl⟩ : ∃ u₀ < m, u = n + u₀ := ⟨u - n, by omega, by omega⟩
+          obtain ⟨v₀, hv₀, rfl⟩ : ∃ v₀ < m, v = n + v₀ := ⟨v - n, by omega, by omega⟩
+          have hne0 : u₀ ≠ v₀ := by omega
+          rcases Bool.or_eq_true_iff.mp (allRange_sound hlocCov u₀ hu₀) with huC | huR
+          · rcases Bool.or_eq_true_iff.mp (allRange_sound hlocCov v₀ hv₀) with hvC | hvR
+            · have hp := array_all_sound (array_all_sound hlocLoc u₀ (mem_of_arrayContainsSetC huC)) v₀ (mem_of_arrayContainsSetC hvC)
+              rw [beq_false_of_ne hne0, Bool.false_or] at hp
+              obtain ⟨dp, hdpMem, hdisj⟩ := List.any_eq_true.mp hp
+              exact .inr (.inr (.inl ⟨dp, hdpMem, fun val ⟨h1, h2⟩ =>
+                dataEdgesDisjoint_sound hdisj val ⟨hsolGe u₀ hu₀ ▸ h1, hsolGe v₀ hv₀ ▸ h2⟩⟩))
+            · rcases hlocRuled v₀ hv₀ hvR with hc | ⟨dp, hdp, hno⟩
+              · exact .inr (.inl hc)
+              · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.2⟩))
+          · rcases hlocRuled u₀ hu₀ huR with hc | ⟨dp, hdp, hno⟩
+            · exact .inl hc
+            · exact .inr (.inr (.inl ⟨dp, hdp, fun val h => hno val h.1⟩))
   }, ?_⟩
   -- Root condition at the nodes that never count a predecessor as a witness
   intro u hu hnp

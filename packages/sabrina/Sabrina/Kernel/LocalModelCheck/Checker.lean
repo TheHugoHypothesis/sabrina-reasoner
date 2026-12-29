@@ -547,6 +547,73 @@ def pointsBack (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (g : LocalGra
     | some none => false
     | none => true)
 
+/-- Per-local-node solved data edges from `solveDataCSP`. -/
+def localNodeDataSol (c : CoreTBox p) (g : LocalGraph) (u : Nat) : List DataEdge :=
+  let ds := localNodeData c.table g u
+  if ds.isEmpty then []
+  else (solveDataCSP (mkSubjectsDataCSP p [(0, ds)] [])).getD []
+
+/-- Whether role `ρ` has no local loops and no local edges (in either direction) anywhere in `g`. -/
+def localNoRoleAnywhere (ix : CoreTBox.Index) (g : LocalGraph) (ρ : Nat) : Bool :=
+  allRange g.rep.size fun u =>
+    !(g.loops.getD u {}).contains ρ &&
+    (g.out.getD u #[]).all fun e =>
+      !(ix.superRoles.getD e.role #[]).contains ρ &&
+      !(ix.superRoles.getD (ix.inverse.getD e.role e.role) #[]).contains ρ
+
+/-- Executable verifier for `SatClosed.keysClosed` on `graftState st g`. O(1) when `p.keys.isEmpty`. -/
+def checkLocalKeys (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (ctx : LocalCertCtx) (g : LocalGraph) : Bool :=
+  if p.keys.isEmpty then true
+  else
+    let t := c.table
+    let n := st.rep.size
+    let m := g.rep.size
+    p.keys.all fun k =>
+      let objAbsent := k.objProps.any fun r =>
+        match t.lookupRole r with
+        | some ρ => !ctx.affSet.contains ρ && noRoleAnywhere ix st crit ρ && localNoRoleAnywhere ix g ρ
+        | none => false
+      if objAbsent then true
+      else
+        let clsDual? := t.lookup k.cls.dual
+        let stRuledOut (v : Nat) : Bool :=
+          (match clsDual? with
+           | some nd => (st.labels.getD v {}).contains nd
+           | none => false) ||
+          k.dataProps.any fun dp =>
+            (nodeData t st v).isEmpty ||
+            !(nodeDataSol c st v).any fun e => e.1 == dp && e.2.1 == 0
+        let locRuledOut (u : Nat) : Bool :=
+          (match clsDual? with
+           | some nd => (g.labels.getD u {}).contains nd
+           | none => false) ||
+          k.dataProps.any fun dp =>
+            (localNodeData t g u).isEmpty ||
+            !(localNodeDataSol c g u).any fun e => e.1 == dp && e.2.1 == 0
+        let stCands : Array Nat := Id.run do
+          let mut arr : Array Nat := #[]
+          for v in [0:n] do
+            if isActive st crit v && !isDeactivated g v && !stRuledOut v then
+              arr := arr.push v
+          return arr
+        let locCands : Array Nat := Id.run do
+          let mut arr : Array Nat := #[]
+          for u in [0:m] do
+            if !locRuledOut u then
+              arr := arr.push u
+          return arr
+        let stCandSet := arrayContainsSetC stCands
+        let locCandSet := arrayContainsSetC locCands
+        allRange n (fun v => !isActive st crit v || isDeactivated g v || stCandSet.contains v || stRuledOut v) &&
+        allRange m (fun u => locCandSet.contains u || locRuledOut u) &&
+        stCands.all (fun v₁ => stCands.all fun v₂ =>
+          v₁ == v₂ || k.dataProps.any fun dp => dataEdgesDisjoint dp (nodeDataSol c st v₁) (nodeDataSol c st v₂)) &&
+        stCands.all (fun v => locCands.all fun u =>
+          k.dataProps.any fun dp => dataEdgesDisjoint dp (nodeDataSol c st v) (localNodeDataSol c g u)) &&
+        locCands.all (fun u₁ => locCands.all fun u₂ =>
+          u₁ == u₂ || k.dataProps.any fun dp => dataEdgesDisjoint dp (localNodeDataSol c g u₁) (localNodeDataSol c g u₂))
+
 /-- Executable O(|g|) verifier certifying that `g` grafted onto `(st, crit)` yields a
     `SatClosed` completion graph and therefore a model of `p` realizing `g.labels[0]`. -/
 def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
@@ -925,6 +992,7 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             checkExistFast ctx r luLL lu lab) &&
         ctx.unsupTBox.all (fun e => lab.contains e.2 || conjRefutedLocalD c ctx.dualOf lab (t.nodes.size + 1) e.1)
       syncOk && edgesOk && loopsOk && labelsOk && dataOk && tboxOk
-    sizesOk && nomOvOk && locInnOk && locCanonOk && chainAllOk && chainExistOk && nodesOk
+    let keysOk := p.keys.isEmpty || checkLocalKeys c ix st crit ctx g
+    sizesOk && nomOvOk && locInnOk && locCanonOk && chainAllOk && chainExistOk && nodesOk && keysOk
 
 end Sabrina.OWL2.SatGraph.Coupled

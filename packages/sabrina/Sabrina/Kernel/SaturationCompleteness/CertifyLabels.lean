@@ -553,4 +553,54 @@ def checkChainExistAuto (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
         (w.initToChainAntesF.getD (vq.2, f) #[]).all (st.labels.getD vq.1 {}).contains
     reachOk && accMapOk && initMapOk && revStepOk && witBaseOk && witStepOk && witInitOk
 
+/-- Whether role `ρ` has no active loops and no active edges (in either direction) anywhere in `st`. -/
+def noRoleAnywhere (ix : CoreTBox.Index) (st : State) (crit : Array Bool) (ρ : Nat) : Bool :=
+  parAllRangeC st.rep.size fun w =>
+    !isActive st crit w ||
+    (!(st.loops.getD w {}).contains ρ &&
+     (st.out.getD w #[]).all fun e =>
+       !(ix.superRoles.getD e.role #[]).contains ρ &&
+       !(ix.superRoles.getD (ix.inverse.getD e.role e.role) #[]).contains ρ)
+
+/-- Whether solved data edge lists `su` and `sv` share no value on data property `dp` at subject `0`. -/
+def dataEdgesDisjoint (dp : IRI) (su sv : List DataEdge) : Bool :=
+  su.all fun e =>
+    e.1 != dp || e.2.1 != 0 ||
+    !sv.any fun e' => e'.1 == dp && e'.2.1 == 0 && e'.2.2 == e.2.2
+
+/-- Sub-checker 9: `keysClosed`. O(1) when `p.keys.isEmpty`. -/
+def certKeys (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
+    (affSet : Std.HashSet Nat) : Bool :=
+  if p.keys.isEmpty then true
+  else
+    let t := c.table
+    let n := st.rep.size
+    p.keys.all fun k =>
+      let objAbsent := k.objProps.any fun r =>
+        match t.lookupRole r with
+        | some ρ => !affSet.contains ρ && noRoleAnywhere ix st crit ρ
+        | none => false
+      if objAbsent then true
+      else
+        let clsDual? := t.lookup k.cls.dual
+        let nodeRuledOut (v : Nat) : Bool :=
+          (match clsDual? with
+           | some nd => (st.labels.getD v {}).contains nd
+           | none => false) ||
+          k.dataProps.any fun dp =>
+            (nodeData t st v).isEmpty ||
+            !(nodeDataSol c st v).any fun e => e.1 == dp && e.2.1 == 0
+        let cands : Array Nat := Id.run do
+          let mut arr : Array Nat := #[]
+          for v in [0:n] do
+            if isActive st crit v && !nodeRuledOut v then
+              arr := arr.push v
+          return arr
+        let candSet := arrayContainsSetC cands
+        allRange n (fun v => !isActive st crit v || candSet.contains v || nodeRuledOut v) &&
+        cands.all fun u =>
+          cands.all fun v =>
+            u == v || k.dataProps.any fun dp =>
+              dataEdgesDisjoint dp (nodeDataSol c st u) (nodeDataSol c st v)
+
 end Sabrina.OWL2.SatGraph.Verification

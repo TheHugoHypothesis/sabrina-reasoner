@@ -1131,7 +1131,96 @@ theorem unravel_models (c : CoreTBox p) {st : State} {crit : Array Bool} {v₀ :
       exact solEdge_dataRanges hsol (unravelInterp c st crit v₀ hcl hv₀) (List.mem_cons_self ..)
         hrd hdOk y ((hdpIff rd.1 hc y).mp hy)
   · -- keys
-    intro k hk; rw [hcore.noKeys] at hk; simp at hk
+    intro k hk x y hxCls hyCls hxNamed hyNamed hobj hdata
+    apply Classical.byContradiction
+    intro hne
+    have hnamedShape : ∀ z : UnravelObj c st crit v₀ hcl,
+        (unravelInterp c st crit v₀ hcl hv₀).named z →
+        z.val = .root ∨ ∃ r, z.val = .nom r := by
+      intro z ⟨a, ha⟩
+      subst ha
+      unfold unravelInd
+      split
+      · exact .inr ⟨_, rfl⟩
+      · unfold rootObj
+        split
+        · exact .inr ⟨_, rfl⟩
+        · exact .inl rfl
+    have huv : objProj x ≠ objProj y := by
+      intro heq
+      apply hne
+      rcases hnamedShape x hxNamed with hxR | ⟨rx, hxN⟩ <;>
+        rcases hnamedShape y hyNamed with hyR | ⟨ry, hyN⟩
+      · exact Subtype.ext (hxR.trans hyR.symm)
+      · exfalso
+        have hnoNom : ¬ hasPosNom c st (objProj x) := by
+          rcases x with ⟨xr, hxV⟩; dsimp only at hxR; subst hxR
+          cases hxV with | root _ h => exact h
+        have hnomY : hasPosNom c st (objProj y) := by
+          rcases y with ⟨yr, hyV⟩; dsimp only at hyN; subst hyN
+          cases hyV with | nom _ _ h _ => exact h
+        exact hnoNom (heq ▸ hnomY)
+      · exfalso
+        have hnoNom : ¬ hasPosNom c st (objProj y) := by
+          rcases y with ⟨yr, hyV⟩; dsimp only at hyR; subst hyR
+          cases hyV with | root _ h => exact h
+        have hnomX : hasPosNom c st (objProj x) := by
+          rcases x with ⟨xr, hxV⟩; dsimp only at hxN; subst hxN
+          cases hxV with | nom _ _ h _ => exact h
+        exact hnoNom (heq.symm ▸ hnomX)
+      · have hreq : rx = ry := by simpa [objProj, hxN, hyN, rawProj] using heq
+        exact Subtype.ext (by rw [hxN, hyN, hreq])
+    rcases hcl.keysClosed k hk (objProj x) (objProj y) x.2.active y.2.active huv with
+      ⟨nd, hndMem, hndEq⟩ | ⟨nd, hndMem, hndEq⟩ | ⟨dp, hdpMem, hdisj⟩ | ⟨r, hrMem, hna, ρ, hlkR, hnoR⟩
+    · have hndlt := hcl.labelInBounds _ x.2.active nd hndMem
+      have hholds := hndEq ▸ unravel_holds_label hcl hcore hv₀ hroot nd hndlt x hndMem
+      exact (holds_dual (unravelInterp c st crit v₀ hcl hv₀) x k.cls).mp hholds hxCls
+    · have hndlt := hcl.labelInBounds _ y.2.active nd hndMem
+      have hholds := hndEq ▸ unravel_holds_label hcl hcore hv₀ hroot nd hndlt y hndMem
+      exact (holds_dual (unravelInterp c st crit v₀ hcl hv₀) y k.cls).mp hholds hyCls
+    · obtain ⟨z, hzx, hzy⟩ := hdata dp hdpMem
+      have hcDp := (hcore.keysCore k hk).2 dp hdpMem
+      have ⟨hnt, hnb⟩ : dp ≠ topDataProperty ∧ dp ≠ bottomDataProperty := by
+        unfold isCoreDataPropIRI at hcDp; simp only [Bool.and_eq_true, bne_iff_ne] at hcDp; exact hcDp
+      simp only [unravelInterp, hnt, hnb, ↓reduceIte] at hzx hzy
+      obtain ⟨v₁, rfl, hv₁⟩ := hzx
+      obtain ⟨v₂, heq, hv₂⟩ := hzy
+      have hvEq : v₁ = v₂ := Option.some.inj heq
+      exact hdisj v₁ ⟨hv₁, hvEq ▸ hv₂⟩
+    · obtain ⟨z, _, hxz, _⟩ := hobj r hrMem
+      have hcR := (hcore.keysCore k hk).1 r hrMem
+      have hclR := (holdsOriented_unravel_iff hcl hv₀ hcR x z).mp hxz
+      obtain ⟨r₀, hraw, hsub⟩ := closedRel_of_not_affected hna hclR
+      have hρSpec := Table.lookupRole_spec hlkR
+      have hρlt := Table.lt_of_getElem? hρSpec
+      have hρEq := c.role_eq_of_getElem? hρSpec
+      rcases hraw with ⟨_, ρ₀, hρ₀, hcr⟩ | ⟨_, _, _, _, e, he, _, _, hcr⟩ |
+        ⟨_, _, _, _, e, he, _, _, hcr⟩ | ⟨_, _, e, he, _, hcr⟩ | ⟨_, _, e, he, _, hcr⟩
+      · have hsup := superRoles_of_roleSubStar c hcore.canon
+          (hcl.loopsWf _ x.2.active ρ₀ hρ₀) hρlt (by rw [hcr, hρEq]; exact hsub)
+        exact (hnoR _ x.2.active).1 (hcl.loopsUpClosed _ x.2.active ρ₀ hρ₀ ρ hsup)
+      · have hwf := hcl.outWf _ x.2.active e he
+        have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hρlt (by rw [hcr, hρEq]; exact hsub)
+        exact ((hnoR _ x.2.active).2 e he).1 hsup
+      · have hwf := hcl.outWf _ z.2.active e he
+        have hinv := c.index_inverse_sound hwf.2.1
+        have hinvRole : c.role (c.index.inverse.getD e.role e.role) = r₀ := by
+          have h2 := hinv.2
+          change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+          rw [h2, hcr, flipRole_flip]
+        have hsup := superRoles_of_roleSubStar c hcore.canon hinv.1 hρlt (by rw [hinvRole, hρEq]; exact hsub)
+        exact ((hnoR _ z.2.active).2 e he).2 hsup
+      · have hwf := hcl.outWf _ x.2.active e he
+        have hsup := superRoles_of_roleSubStar c hcore.canon hwf.2.1 hρlt (by rw [hcr, hρEq]; exact hsub)
+        exact ((hnoR _ x.2.active).2 e he).1 hsup
+      · have hwf := hcl.outWf _ z.2.active e he
+        have hinv := c.index_inverse_sound hwf.2.1
+        have hinvRole : c.role (c.index.inverse.getD e.role e.role) = r₀ := by
+          have h2 := hinv.2
+          change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+          rw [h2, hcr, flipRole_flip]
+        have hsup := superRoles_of_roleSubStar c hcore.canon hinv.1 hρlt (by rw [hinvRole, hρEq]; exact hsub)
+        exact ((hnoR _ z.2.active).2 e he).2 hsup
   · -- classAssertions
     intro ac hac
     exact unravel_holds_aboxLabel hcl hcore hv₀ hroot (habox.1 ac hac)

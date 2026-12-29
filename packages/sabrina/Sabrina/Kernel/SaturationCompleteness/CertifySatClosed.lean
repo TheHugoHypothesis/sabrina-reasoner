@@ -297,7 +297,8 @@ def certifySatClosedWithVisD (c : CoreTBox p) (st : State) (crit : Array Bool)
     (fun () =>
       certTBox c ix st crit posSet affSet auto? nomTbl &&
       certTBoxAnteD c st crit dualArr &&
-      certABox c ix st crit affSet)
+      certABox c ix st crit affSet &&
+      certKeys c ix st crit affSet)
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit` reusing precomputed
     `posSet`, `affSet`, `auto?`, `nomTbl`, and optional `visByPair?` (verified by the caller).
@@ -323,7 +324,8 @@ def certifySatClosedWith (c : CoreTBox p) (st : State) (crit : Array Bool)
     (fun () =>
       certTBox c ix st crit posSet affSet auto? nomTbl &&
       certTBoxAnte c st crit &&
-      certABox c ix st crit affSet)
+      certABox c ix st crit affSet &&
+      certKeys c ix st crit affSet)
 
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit`.
     On large graphs (`st.rep.size ≥ 2048`), independent closure checks run concurrently via
@@ -364,7 +366,8 @@ def certifySatClosedParts (c : CoreTBox p) (st : State) (crit : Array Bool) : Li
    ("labelsChainMax", certLabelsChainMax c ix st crit affSet auto? nomTbl),
    ("nominals", certNominals c ix st crit), ("data", certData c st crit posSet),
    ("tbox", certTBox c ix st crit posSet affSet auto? nomTbl),
-   ("tboxAnte", certTBoxAnte c st crit), ("abox", certABox c ix st crit affSet)]
+   ("tboxAnte", certTBoxAnte c st crit), ("abox", certABox c ix st crit affSet),
+   ("keys", certKeys c ix st crit affSet)]
 
 /-- Diagnostic only (no proof uses it): report why `certLabelsChainMax` fails. -/
 def certLabelsChainMaxFailures (c : CoreTBox p) (st : State) (crit : Array Bool)

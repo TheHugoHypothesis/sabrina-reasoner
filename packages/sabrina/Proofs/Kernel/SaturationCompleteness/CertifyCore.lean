@@ -207,7 +207,9 @@ theorem certifyCoreProblem_sound (c : CoreTBox p) (h : certifyCoreProblem c = tr
         simp only [hr, ↓reduceDIte, beq_iff_eq] at h1
         exact h1
     }
-    noKeys := List.isEmpty_iff.mp hnk
+    keysCore := fun k hk => by
+      obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp (List.all_eq_true.mp hnk k hk)
+      exact ⟨fun r hr => List.all_eq_true.mp h1 r hr, fun dp hdp => List.all_eq_true.mp h2 dp hdp⟩
     chainsGe2 := fun ch hch => decide_eq_true_eq.mp (List.all_eq_true.mp hcg ch hch)
     chainsInterned := fun ch hch => Bool.and_eq_true_iff.mp (List.all_eq_true.mp hci ch hch)
     rolesCore := fun r hr => allRange_sound hrc r hr

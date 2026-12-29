@@ -87,7 +87,9 @@ def certifyCoreProblem (c : CoreTBox p) : Bool :=
     if h : j < t.concepts.size then t.lookup (t.concepts[j]'h) == some j else true
   let canonRoles := allRange t.roles.size fun r =>
     if h : r < t.roles.size then t.lookupRole (t.roles[r]'h) == some r else true
-  let noKeys := p.keys.isEmpty
+  let keysCore := p.keys.all fun k =>
+    k.objProps.all (fun r => isCoreObjPropIRI r.1) &&
+    k.dataProps.all isCoreDataPropIRI
   let chainsGe2 := p.chains.all fun ch => decide (ch.body.length ≥ 2)
   let chainsInterned := p.chains.all fun ch =>
     (t.lookupRole (ch.head, false)).isSome && (ch.body.mapM (fun r => t.lookupRole r)).isSome
@@ -119,7 +121,7 @@ def certifyCoreProblem (c : CoreTBox p) : Bool :=
     p.negObjAssertions.all (fun rab => isCoreObjPropIRI rab.1 && (t.lookupRole (rab.1, false)).isSome) &&
     p.dataAssertions.all (fun ral => isCoreDataPropIRI ral.1) &&
     p.negDataAssertions.all (fun ral => isCoreDataPropIRI ral.1)
-  canonConcepts && canonRoles && noKeys && chainsGe2 && chainsInterned &&
+  canonConcepts && canonRoles && keysCore && chainsGe2 && chainsInterned &&
   rolesCore && rulesCore && chainsCore && charsCore && dataCore &&
   conceptsCore && aboxCore
 

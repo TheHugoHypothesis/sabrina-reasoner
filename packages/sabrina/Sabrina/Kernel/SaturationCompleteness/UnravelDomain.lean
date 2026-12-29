@@ -222,12 +222,6 @@ def ClosedRel (c : CoreTBox p) (st : State) (crit : Array Bool) (v₀ : Nat)
     (x y : UnravelObj c st crit v₀ hcl) : Prop :=
   ∃ n, ClosedRelStep c st crit v₀ hcl n r x y
 
-/-- Per-node solved data edges from `solveDataCSP`. -/
-noncomputable def nodeDataSol (c : CoreTBox p) (st : State) (v : Nat) : List DataEdge :=
-  let ds := nodeData c.table st v
-  if ds.isEmpty then []
-  else (solveDataCSP (mkSubjectsDataCSP p [(0, ds)] [])).getD []
-
 /-- Interpretation of individuals in the unravelling: every individual with an active nominal node
     maps to its canonical nominal object; unmentioned individuals default to `rootObj`. -/
 noncomputable def unravelInd (c : CoreTBox p) (st : State) (crit : Array Bool) (v₀ : Nat)

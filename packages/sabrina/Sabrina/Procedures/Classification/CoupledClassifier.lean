@@ -135,6 +135,7 @@ def coupledCoreSeeds (p : Problem) (namedClasses : List IRI) (abox : ABoxSeeds) 
   namedClasses.map (fun a => .lit a true) ++
   namedClasses.map (fun a => .lit a false) ++
   abox.concepts ++
+  p.keys.flatMap (fun k => [k.cls, k.cls.dual]) ++
   collectUnsupDepDuals p ++
   p.tbox.flatMap (fun q =>
     collectMaxDuals q.sub ++ collectMaxDuals q.sup ++

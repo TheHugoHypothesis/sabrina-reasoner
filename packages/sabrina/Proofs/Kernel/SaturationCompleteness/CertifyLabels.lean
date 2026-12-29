@@ -890,4 +890,116 @@ theorem checkChainExistAuto_sound (c : CoreTBox p) {st : State} {crit : Array Bo
     have h2 := array_all_sound h1 q hqRev
     exact Std.HashSet.contains_iff_mem.mp (allHashSet_sound h2 f hfFs)
 
+theorem noRoleAnywhere_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {ρ : Nat}
+    (h : noRoleAnywhere c.index st crit ρ = true) :
+    ∀ w, ActiveNode st crit w →
+      ρ ∉ st.loops.getD w {} ∧
+      (∀ e ∈ (st.out.getD w #[]).toList,
+        ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+        ρ ∉ (c.index.superRoles.getD (c.index.inverse.getD e.role e.role) #[]).toList) := by
+  intro w hw
+  have h1 := parAllRangeC_sound h w hw.1
+  rw [isActive_iff.mpr hw, Bool.not_true, Bool.false_or] at h1
+  obtain ⟨hlo, hout⟩ := Bool.and_eq_true_iff.mp h1
+  refine ⟨fun hmem => (by rw [Std.HashSet.contains_iff_mem.mpr hmem] at hlo; cases hlo), fun e he => ?_⟩
+  have h2 := array_all_sound hout e he
+  obtain ⟨h2a, h2b⟩ := Bool.and_eq_true_iff.mp h2
+  exact ⟨fun hmem => (by rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hmem)] at h2a; cases h2a),
+         fun hmem => (by rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hmem)] at h2b; cases h2b)⟩
+
+theorem dataEdgesDisjoint_sound {dp : IRI} {su sv : List DataEdge}
+    (h : dataEdgesDisjoint dp su sv = true) :
+    ∀ val : Value, ¬ ((dp, 0, val) ∈ su ∧ (dp, 0, val) ∈ sv) := by
+  intro val ⟨hu, hv⟩
+  have h1 := List.all_eq_true.mp h (dp, 0, val) hu
+  simp only [bne_self_eq_false, Bool.false_or, Bool.not_eq_true'] at h1
+  have h2 : sv.any (fun e' => e'.1 == dp && e'.2.1 == 0 && e'.2.2 == val) = true :=
+    List.any_eq_true.mpr ⟨(dp, 0, val), hv, by simp⟩
+  rw [h2] at h1; cases h1
+
+theorem certKeys_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool} {affSet : Std.HashSet Nat}
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (h : certKeys c c.index st crit affSet = true) :
+    ∀ k ∈ p.keys, ∀ u v, ActiveNode st crit u → ActiveNode st crit v → u ≠ v →
+      (∃ nd ∈ st.labels.getD u {}, c.concept nd = k.cls.dual) ∨
+      (∃ nd ∈ st.labels.getD v {}, c.concept nd = k.cls.dual) ∨
+      (∃ dp ∈ k.dataProps, ∀ val : Value,
+        ¬ ((dp, 0, val) ∈ nodeDataSol c st u ∧ (dp, 0, val) ∈ nodeDataSol c st v)) ∨
+      (∃ r ∈ k.objProps, ¬ AffectedRole p r ∧
+        ∃ ρ, c.table.lookupRole r = some ρ ∧
+          ∀ w, ActiveNode st crit w →
+            ρ ∉ st.loops.getD w {} ∧
+            (∀ e ∈ (st.out.getD w #[]).toList,
+              ρ ∉ (c.index.superRoles.getD e.role #[]).toList ∧
+              ρ ∉ (c.index.superRoles.getD (c.index.inverse.getD e.role e.role) #[]).toList)) := by
+  intro k hk u v hu hv hne
+  unfold certKeys at h
+  have hneKeys : p.keys.isEmpty = false := by
+    cases hpk : p.keys with
+    | nil => rw [hpk] at hk; cases hk
+    | cons _ _ => rfl
+  rw [hneKeys] at h
+  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  have hkOk := List.all_eq_true.mp h k hk
+  split at hkOk
+  · rename_i hObj
+    right; right; right
+    obtain ⟨r, hrMem, hrOk⟩ := List.any_eq_true.mp hObj
+    cases hlk : c.table.lookupRole r with
+    | none => rw [hlk] at hrOk; cases hrOk
+    | some ρ =>
+      rw [hlk] at hrOk
+      obtain ⟨hnaff, hnoR⟩ := Bool.and_eq_true_iff.mp hrOk
+      have hspec := Table.lookupRole_spec hlk
+      have hρlt := Table.lt_of_getElem? hspec
+      have hreq := c.role_eq_of_getElem? hspec
+      refine ⟨r, hrMem, by rw [← hreq]; exact not_affected_of_not_mem_affSet c hcore haff hρlt (by simpa using hnaff),
+        ρ, hlk, noRoleAnywhere_sound hnoR⟩
+  · obtain ⟨hcov, hpairs⟩ := Bool.and_eq_true_iff.mp hkOk
+    have hruled : ∀ w, (
+        (match c.table.lookup k.cls.dual with
+         | some nd => (st.labels.getD w {}).contains nd
+         | none => false) ||
+        k.dataProps.any fun dp =>
+          (nodeData c.table st w).isEmpty ||
+          !(nodeDataSol c st w).any fun e => e.1 == dp && e.2.1 == 0) = true →
+        (∃ nd ∈ st.labels.getD w {}, c.concept nd = k.cls.dual) ∨
+        (∃ dp ∈ k.dataProps, ∀ val : Value, (dp, 0, val) ∉ nodeDataSol c st w) := by
+      intro w hwR
+      rcases Bool.or_eq_true_iff.mp hwR with hcls | hdpAny
+      · left
+        cases hlk : c.table.lookup k.cls.dual with
+        | none => rw [hlk] at hcls; cases hcls
+        | some nd =>
+          rw [hlk] at hcls
+          exact ⟨nd, Std.HashSet.contains_iff_mem.mp hcls, c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+      · right
+        obtain ⟨dp, hdpMem, hdpOk⟩ := List.any_eq_true.mp hdpAny
+        refine ⟨dp, hdpMem, fun val hval => ?_⟩
+        rcases Bool.or_eq_true_iff.mp hdpOk with hempty | hnoEdge
+        · simp only [nodeDataSol, hempty, ↓reduceIte, List.not_mem_nil] at hval
+        · have hany : (nodeDataSol c st w).any (fun e => e.1 == dp && e.2.1 == 0) = true :=
+            List.any_eq_true.mpr ⟨(dp, 0, val), hval, by simp⟩
+          rw [hany] at hnoEdge; cases hnoEdge
+    have huCov := allRange_sound hcov u hu.1
+    rw [isActive_iff.mpr hu, Bool.not_true, Bool.false_or] at huCov
+    rcases Bool.or_eq_true_iff.mp huCov with huCand | huOut
+    · have hvCov := allRange_sound hcov v hv.1
+      rw [isActive_iff.mpr hv, Bool.not_true, Bool.false_or] at hvCov
+      rcases Bool.or_eq_true_iff.mp hvCov with hvCand | hvOut
+      · have huMem := mem_of_arrayContainsSetC huCand
+        have hvMem := mem_of_arrayContainsSetC hvCand
+        have hp := array_all_sound (array_all_sound hpairs u huMem) v hvMem
+        have hbeq : (u == v) = false := beq_false_of_ne hne
+        rw [hbeq, Bool.false_or] at hp
+        obtain ⟨dp, hdpMem, hdisj⟩ := List.any_eq_true.mp hp
+        exact .inr (.inr (.inl ⟨dp, hdpMem, dataEdgesDisjoint_sound hdisj⟩))
+      · rcases hruled v hvOut with hclsV | ⟨dp, hdpMem, hnoV⟩
+        · exact .inr (.inl hclsV)
+        · exact .inr (.inr (.inl ⟨dp, hdpMem, fun val h => hnoV val h.2⟩))
+    · rcases hruled u huOut with hclsU | ⟨dp, hdpMem, hnoU⟩
+      · exact .inl hclsU
+      · exact .inr (.inr (.inl ⟨dp, hdpMem, fun val h => hnoU val h.1⟩))
+
 end Sabrina.OWL2.SatGraph.Verification
