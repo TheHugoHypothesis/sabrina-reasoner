@@ -215,9 +215,13 @@ def parseSize? (text : String) : Option Nat :=
   | some n, some factor => some (n * factor)
   | _, _ => none
 
-/-- `bytes` in GB (of 1024 MB) with one digit after the point. -/
+/-- `bytes` as a readable size (`8.0 GB`, `512 MB`, …), with `K`, `M`, `G` for powers of 1024. -/
 def showGB (bytes : Nat) : String :=
-  let tenths := (bytes * 10 + 1024 ^ 3 / 2) / 1024 ^ 3
-  s!"{tenths / 10}.{tenths % 10} GB"
+  if bytes ≥ 1024 ^ 3 then
+    let tenths := (bytes * 10 + 1024 ^ 3 / 2) / 1024 ^ 3
+    s!"{tenths / 10}.{tenths % 10} GB"
+  else
+    let mb := (bytes + 1024 ^ 2 / 2) / 1024 ^ 2
+    s!"{max 1 mb} MB"
 
 end Sabrina.Observability
