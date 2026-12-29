@@ -4,16 +4,20 @@
 
 ## v1.5.1 (2026-12-29)
 
-- **Memory budget (`--memory <size|none>`):** SABRINA now watches its own memory use and trades speed for lower RAM in stages instead of crashing with out-of-memory kills, ending cleanly with `UNKNOWN` and exit code `2` if even that is not enough. Normal runs that fit comfortably in RAM have negligible overhead (`+0.10%` instructions across the 17 canary benchmarks vs v1.5.0).
-- **Deep search memory cut sharply:** keeping periodic backups instead of copying the search state at every open choice cuts peak memory on deep coupled model searches (e.g., `GRO_v1.5` from `5.6 GiB` OOM to `<1 GiB`, `BCI` from `>4 GiB` OOM to `<400 MiB`).
-- **Saturating in parts:** when whole-ontology saturation runs out of room, SABRINA drops the global graph and classifies in kernel-verified ⊥-locality modules. On the 8 development-half ontologies that previously ran out of memory under a 4 GB cap, none OOM anymore and 4 now classify with `lean_verified: true` (`tones_FAILED`, `bioportal2017_fhho`, `odeClasses`, `iso`); `hp-base` classifies identically down to `--memory 180M` (`162 MiB` peak vs `281 MiB` normal).
-- **Nominals, long enumerations, and `HasKey` in the coupled classifier:** balanced disjunction trees for long `ObjectOneOf` lists (`iso` 0.58 s / 130 MiB, `odeClasses` 0.15 s / 88 MiB, both directly in the coupled classifier), relaxed `certNominals` / `LocalModelCheck` `nomCoLe` matching the cardinality proof (`figure10` 0.19 s, `hogwarts` 0.25 s, `figure9` 18.97 s), and kernel-certified `HasKey` support (`lpdeskOnto` 0.05 s, `ssiondaily` 0.36 s, `nresources` 0.35 s, plus 10/10 dev `HasKey` ontologies verified).
-- **`--explain` over undefined datatypes and invalid restrictions:** `--explain` now decides counting constraints (`DataMin`/`DataMax`/`DataExact`/`FunctionalDataProperty`) and arbitrary numbers (`> 6`) of undefined datatypes via a formally proved data-reification decision procedure (`decideWithFreeDatatypes_iff`), and prints the original source `DatatypeRestriction` axioms instead of internal `urn:sabrina:unknown-restriction:…` URIs in both one-shot `--explain` and session `explain`.
-- **Text-level verification for `.ofn` files (`Claim.ofText`, `text_verified`):** on self-contained `.ofn` documents (no `Import(...)`, no rewritten restrictions, no dropped SQWRL queries, no SWRLTab expansion, and no extra session assertions), `lean_verified: true` and `text_verified: true` are now backed by a single `Claim.ofText` proof linking the raw `.ofn` text to the parsed document via `FunctionalSyntaxSpec.Reads` and `FunctionalSyntaxFast.parseDocumentWithId_sound`.
-- **RDF `owl:Axiom` reification lists, ill-formed built-in literals, and medium `ObjectOneOf` speed:**
-  - `OWLMapping` and `StreamingXML/ResidualAndAPI` now consume orphan blank-node subgraphs (e.g. duplicate `rdf:List` copies emitted on `owl:Axiom` reifications for annotated `DisjointUnion`, `ObjectPropertyChain`, and `HasKey`) in a post-pass after axiom mapping, eliminating false `unmapped_triples` counts on valid OWL 2 DL RDF/N-Triples documents (`all_constructs.owlapi.nt`: `14 → 0` unmapped, `lean_verified: true`).
-  - Under the default permissive `owl2-dl` profile, built-in OWL 2 literals outside their lexical space (W3C §5.7, e.g. `"300"^^xsd:byte`, `"c"^^xsd:byte`) are now reported under `"ill_formed_literals"` with `lean_verified: false` and `text_verified: false` across both one-shot CLI and session server (strict `--strict-owl2dl` continues to reject them as `UNSUPPORTED`).
-  - Raised the right-nested `Concept.oneOf` cutoff from `≤ 8` to `≤ 128` so medium enumerations preserve 1-step atomic branching (`ore_ont_9540`: `57.2 s → 6.3 s`, `orridorTI2`: `60 s timeout → 1.9 s`) while large enumerations (`iso`, `odeClasses`) still build balanced disjunction trees (`0.5 s`).
+- **No more out-of-memory crashes (`--memory <size|none>`):** SABRINA watches its own memory use and trades speed for lower RAM in stages — checkpointed search backups, dropping caches, fewer concurrent workers, and modular saturation — exiting cleanly with `UNKNOWN` if a budget still cannot be met. Normal runs stay at full speed (`+0.10%` instructions across the canary benchmarks).
+- **Stronger nominal, enumeration, and `HasKey` reasoning:** long `ObjectOneOf` enumerations (`iso`, `odeClasses`), tight nominal/cardinality ontologies (`figure9`, `figure10`, `hogwarts`), and `HasKey` axioms (`lpdeskOnto`, `ssiondaily`, `nresources`) now classify directly in the coupled engine with `lean_verified: true`, cutting the wide-corpus nominals unsolved rate from **7.0% to 4.5%**.
+- **Proved from the raw `.ofn` text (`text_verified`):** on self-contained `.ofn` files, `lean_verified: true` and `text_verified: true` are backed by a single `Claim.ofText` proof tying the answer directly to the raw input text.
+- **Complete `--explain` over undefined datatypes and invalid restrictions:** handles counting constraints and `> 6` undefined datatypes via a verified data-reification decision procedure, and prints the original source restrictions instead of internal placeholders.
+- **Cleaner RDF and datatype handling:** consumes duplicate blank-node `rdf:List` copies on `owl:Axiom` reifications (`all_constructs.owlapi.nt`: `14 → 0` unmapped triples), flags W3C §5.7 ill-formed built-in literals under `"ill_formed_literals"` with `lean_verified: false` in permissive mode, and raises the right-nested `ObjectOneOf` cutoff to `≤ 128` (`ore_ont_9540`: `57.2 s → 6.3 s`, `orridorTI2`: timeout `→ 1.9 s`).
+
+Across all **6,936** benchmark ontologies (1,936 ORE 2015 + Modern OBO and 5,000 wide-corpus ontologies, 60 s cap, clean PGO build at `0a5bb58` prior to the `fcf4eaa` fixes):
+
+| | v1.5.0 | v1.5.1 | Konclude 0.7.0 |
+|---|---:|---:|---:|
+| Solved (of 6,936) | 6,788 (97.87%) | **6,799 (98.02%)** | 6,696 (96.54%) |
+| Out-of-memory kills | 15 | **0** | 23 |
+| Wide-corpus nominals unsolved (711 files) | 7.0% | **4.5%** | 1.0% |
+| Total wall time (6,623 jointly solved) | 2,174 s | **2,107 s** | 1,975 s |
 
 ### Added
 
@@ -54,6 +58,12 @@
 #### Text-level verification for `.ofn` documents
 
 - **`Claim.ofText` and `text_verified` tied to `FunctionalSyntaxSpec.Reads`.** Extended `CLI/Claim.lean` with `ReadsText`, `Claim.ofText`, and `text_verified` (guarded alongside `verdict` and `lean_verified` by `scripts/check_trust.py`), proved `readsText_of_parseDocumentWithId` (via `FunctionalSyntaxFast.parseDocumentWithId_sound`), `dropSQWRLQueries_eq_of_zero`, `readDocumentWithOriginals_eq_of_empty`, and `prepareSWRLProfile_eq` in `Proofs/CLI/Routes.lean`, added single-parse `parseClosureWithTextProof` in `CLI/Decide.lean`, and threaded `Proved (ReadsText …)` through `CLI/OFNQuery.lean` and `CLI/SessionMain.lean` across all commands. Covered by `SabrinaTests/TextClaimTests.lean` and updated `ARCHITECTURE.md`, `CLI_USAGE.md`, and `ROADMAP.md`. (`37e4ab6`)
+
+#### RDF reification, ill-formed literals, and medium enumerations
+
+- **Orphan blank-node subgraphs on `owl:Axiom` / `owl:Annotation` reifications.** `OWLMapping.lean` and `StreamingXML/ResidualAndAPI.lean` now record blank nodes referenced by `owl:annotatedSource` / `owl:annotatedTarget` and consume any remaining orphan subgraphs (such as duplicate `rdf:List` copies emitted by OWL API for annotated `DisjointUnion`, `ObjectPropertyChain`, and `HasKey`) in a post-pass after axiom mapping (`all_constructs.owlapi.nt`: `14 → 0` unmapped triples, `lean_verified: true`), while leaving non-OWL RDF lists unmapped. (`fcf4eaa`)
+- **Ill-formed built-in OWL 2 literals in permissive mode.** `CLI/SWRLProfiles.lean` and `CLI/SessionMain.lean` now detect built-in OWL 2 literals outside their lexical space (W3C §5.7, e.g. `"300"^^xsd:byte`, `"c"^^xsd:byte`) in logical axioms and SWRL rules, report them under `"ill_formed_literals"`, and withdraw `lean_verified: false` / `text_verified: false` across both one-shot CLI and session server (`--strict-owl2dl` continues to reject them as `UNSUPPORTED`). (`fcf4eaa`)
+- **Raised right-nested `Concept.oneOf` cutoff (`≤ 8 → ≤ 128`).** Keeps medium enumerations right-nested in `Semantics/SROIQD/Semantics.lean` to preserve 1-step atomic branching (`ore_ont_9540`: `57.2 s → 6.3 s`, `orridorTI2`: `60 s` timeout `→ 1.9 s`) while large enumerations (`iso`, `odeClasses`) still build balanced disjunction trees (`0.5 s`). (`fcf4eaa`)
 
 ## v1.5.0 (2026-12-28)
 
