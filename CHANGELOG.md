@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **Memory budget (`--memory <size|none>`):** SABRINA now watches its own memory use and trades speed for lower RAM in stages instead of crashing with out-of-memory kills, ending cleanly with `UNKNOWN` and exit code `2` if even that is not enough. Normal runs that fit comfortably in RAM have negligible overhead (`+0.10%` instructions across the 17 canary benchmarks vs v1.5.0).
+- **Deep search memory cut sharply:** keeping periodic backups instead of copying the search state at every open choice cuts peak memory on deep coupled model searches (e.g., `GRO_v1.5` from `5.6 GiB` OOM to `<1 GiB`, `BCI` from `>4 GiB` OOM to `<400 MiB`).
+- **Saturating in parts:** when whole-ontology saturation runs out of room, SABRINA drops the global graph and classifies in kernel-verified ⊥-locality modules. On the 8 development-half ontologies that previously ran out of memory under a 4 GB cap, none OOM anymore and 4 now classify with `lean_verified: true` (`tones_FAILED`, `bioportal2017_fhho`, `odeClasses`, `iso`); `hp-base` classifies identically down to `--memory 180M` (`162 MiB` peak vs `281 MiB` normal).
+
+### Added
+
+#### Step 1 — Memory budget, staged degradation, and clean exit
+
+- **Memory watcher and budget levels.** `Observability/MemoryBudget.lean` watches process RSS against the budget (`watchMemory`) and exposes `memoryTight` (≥ 50%), cooperative shedding (`attempt` / `outOfRoom` at ≥ 75% when running beside other workers, ≥ 90% alone), and clean exit at 100%. Logically `memoryTight` and `outOfRoom` are `false` and `attempt f x = some (f x)` by `rfl`. (`d4e348c`)
+- **Halving-concurrency retries in parallel maps.** `Procedures/Classification/HierarchyBuild.lean` (`finishParts`) catches batches that gave their memory back and re-runs them beside half as many workers each round, down to one at a time, kernel-proved equal to `xs.map f` (`finishParts_eq`, `mapParallel_eq`). (`8de13d5`)
+- **Cooperative search yielding.** `Engines/Coupled/SatSearch.lean`, `Engines/Coupled/UnsatProof.lean`, and `Engines/Hypertableau/Search.lean` check `Observability.outOfRoom` at their step budget checks so searches return undecided and release memory instead of growing past the cap. (`4efbe82`)
+- **CLI flag `--memory <size|none>` and clean `UNKNOWN` exit.** `CLI/MemoryLimit.lean`, `CLI/Query.lean`, `CLI/SessionMain.lean`, `WorkspaceCLI/SabrinaQuery.lean`, `WorkspaceCLI/SabrinaSession.lean`, and `CLI_USAGE.md` add `--memory` (defaulting to a share of available RAM), exit cleanly from the watching thread with JSON `UNKNOWN` (`rc=2`) when the cap is reached, note when an undecided search hit the budget, and format sub-1 GB budgets in MB. (`19e566d`, `4f77e71`, `b62225b`, `1240d5a`)
+- **Skip caches under memory pressure.** When `memoryTight` holds, coupled search skips class caches (`Engines/Coupled/Search.lean`) and shared-model stacking (`Procedures/Classification/CoupledClassifier.lean`). (`3ba5bf1`)
+- **Layer/trust compliance and level-2 worker stability.** Kept layer-0 `MemoryBudget.lean` import-free via an `onLevel` callback from `MemoryLimit.lean`, routed session verdict checks through `Response.isUnknown`, prevented `givesBack` from aborting the last active worker at level 2, and started retry concurrency at `workers / 2`. (`86395aa`, `e121196`)
+
+#### Step 2 — Checkpointed backtracking in deep coupled model searches
+
+- **Periodic backups instead of a state copy per choice.** `Engines/Coupled/SatSearch.lean` (`searchWithBackups`) and `Engines/Coupled/Step/*.lean` record a compact trail of failed alternatives and replay from periodic backups when many choices are open or memory is tight, avoiding quadratic state copying. (`8a5ca33`)
+- **Node-count cutoff to protect small searches.** Scaled the automatic switch to `searchWithBackups` by both choice depth and node budget (`nestedChoices := 512`, `nestedNodeBudget := 131072`) while still switching immediately on `memoryTight`, eliminating the `+17.7%` slowdown on `ore_ont_11477`. (`74449c2`)
+
+#### Step 3 — Saturating in parts (modular coupled classification)
+
+- **Clean global saturation abort.** `satLoopGo` in `Engines/Saturation/Graph.lean` checks `fuel &&& 15 == 0 && Observability.outOfRoom fuel`, returning `saturated := false` and dropping its derivation log (`log := #[]`); `classifyCoupledProblem` returns `none` when saturation did not complete, releasing the global graph. (`48b84a6`)
+- **Kernel-verified modular coupled classifier.** Added `Procedures/Classification/ModularClassifier.lean` and `Proofs/Procedures/Classification/ModularClassifier.lean` (`classifyCoupledModular`, `classifyCoupledModular_sound`), partitioning named classes into batches, extracting ⊥-locality modules (`extractBotModuleWithIndex`), classifying each module with `classifyCoupled` (halving batches on `none`), and combining certified answers via `ValidBotModule.sat_iff`, `entails_iff_of_signature`, and `not_entails_sub_of_absent`. (`cc2f6c2`)
+- **Pipeline wiring and live-RSS re-checking.** Added `classifyCoupledOrModular` (`classifyCoupledOrModular_sound`, `classifyCoupledOrModular_workers_eq`) in `Strategy/Pipeline/Runtime.lean` so whole-ontology saturation failure falls back to modular saturation before tableau fallback; `givesBack` re-checks live RSS at level 3 so a new stage does not abort on a stale level after memory is freed. (`94f4f5d`)
+- **Tight-memory refinements for modular and coupled classification.**
+  - Stop modular batching early when a non-empty minimal empty-signature module fails so unsolvable global cores fall through promptly to tableau fallback, and release saturation graphs instead of `leaveAllocated` when `memoryTight` holds. (`3306188`, `3b4c863`)
+  - Disable parallel `overlapCheck` (concurrent log replay), `par2IfSeq` (concurrent context certification and shared models), and custom-datatype `par2` overlap in `CoupledClassifier.lean` when `memoryTight` holds so peak RAM is not doubled. (`9bb0094`)
+
 ## v1.5.0 (2026-12-28)
 
 - **About twice as fast, with half the memory,** and 11 more benchmark ontologies solved.
