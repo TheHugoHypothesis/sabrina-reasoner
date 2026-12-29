@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.5.1 (2026-12-29)
+
 - **Memory budget (`--memory <size|none>`):** SABRINA now watches its own memory use and trades speed for lower RAM in stages instead of crashing with out-of-memory kills, ending cleanly with `UNKNOWN` and exit code `2` if even that is not enough. Normal runs that fit comfortably in RAM have negligible overhead (`+0.10%` instructions across the 17 canary benchmarks vs v1.5.0).
 - **Deep search memory cut sharply:** keeping periodic backups instead of copying the search state at every open choice cuts peak memory on deep coupled model searches (e.g., `GRO_v1.5` from `5.6 GiB` OOM to `<1 GiB`, `BCI` from `>4 GiB` OOM to `<400 MiB`).
 - **Saturating in parts:** when whole-ontology saturation runs out of room, SABRINA drops the global graph and classifies in kernel-verified ⊥-locality modules. On the 8 development-half ontologies that previously ran out of memory under a 4 GB cap, none OOM anymore and 4 now classify with `lean_verified: true` (`tones_FAILED`, `bioportal2017_fhho`, `odeClasses`, `iso`); `hp-base` classifies identically down to `--memory 180M` (`162 MiB` peak vs `281 MiB` normal).
