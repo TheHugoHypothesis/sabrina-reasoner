@@ -1471,7 +1471,7 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
                ("critical", .nat (r.2.1.critical.foldl (fun n b => if b then n + 1 else n) 0)),
                ("inconsistent", .bool r.2.2.1.inconsistent),
                ("log_steps", .nat r.2.2.2.size)])
-  if !res.state.saturated || Observability.outOfRoom 0 then none
+  if !res.state.saturated then none
   else
   let replay := fun (_ : Unit) => Observability.timed "coupled.sat_check"
     (fun _ => SatCheck.checkSatLog core auto? log)
@@ -1516,11 +1516,7 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)])
     else
-      if Observability.outOfRoom 0 then none
-      else
       let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
-      if Observability.outOfRoom 0 then none
-      else
       -- When an ABox individual is critical or memory is tight, check `ctxOk` before building `sharedRaw`
       -- so we do not waste time or peak RAM building `sharedRaw` in parallel.
       par2IfSeq (hasCritABox || Observability.memoryTight namedClasses.length)

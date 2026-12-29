@@ -453,7 +453,7 @@ private theorem solveModParts_sound {o : Ontology} {idx : LocalityIndex}
           cases hcls : classifyCoupled ms.1 modClasses numWorkers params useBinAbs useNomAbs with
           | none =>
             dsimp only
-            by_cases hMin : ms.1.length ≤ emptyLen
+            by_cases hMin : (emptyLen > 0 && ms.1.length ≤ emptyLen) = true
             · rw [ite_eq_left hMin]; exact hAcc
             · rw [ite_eq_right hMin]
               by_cases hSplit : todo.length > 1
