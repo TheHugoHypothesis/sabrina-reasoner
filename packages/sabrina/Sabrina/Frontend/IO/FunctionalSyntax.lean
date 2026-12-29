@@ -2264,6 +2264,18 @@ structure ResolvedOFNClosure where
   unmappedTriples : Nat := 0
   deriving Repr
 
+/-- The closure of a single parsed document with no imports. -/
+def closureOfParsed (doc : ParsedDocument) : ResolvedOFNClosure := {
+  prefixes := doc.prefixes
+  declarations := doc.declarations
+  annotationAxioms := doc.annotationAxioms
+  ontology := doc.ontology
+  ontologyIRI := doc.ontologyIRI
+  versionIRI := doc.versionIRI
+  rules := doc.rules
+  unmappedTriples := doc.unmappedTriples
+}
+
 /-- Resolve the transitive `Import(...)` closure of `rootOFN` against a library
     of `(keyIRI, ofnText)` documents, retaining all declarations, annotation
     axioms, and DL-Safe SWRL rules across the closure. -/

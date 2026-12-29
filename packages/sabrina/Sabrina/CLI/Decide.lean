@@ -2,6 +2,7 @@ import Sabrina.CLI.Routes
 import Sabrina.CLI.Response
 import Sabrina.CLI.Reading
 import Sabrina.Frontend.IO.FunctionalSyntax
+import Sabrina.Frontend.IO.RDF.StreamingXML
 import Proofs.CLI.Routes
 import Proofs.Services.Explain.Justification
 
@@ -288,5 +289,35 @@ def explainEntailmentDoc (c : ResolvedOFNClosure) (q : Axiom) (limit : Option Na
       | .ok (n, j) => .answered ⟨⟨⟨true, [], false⟩, .no⟩, n, j,
             false, bounded⟩ "lowered-rules"
       | .error err => .unsupported err
+
+/-- A parsed closure together with an optional proof that it is the exact self-contained reading of
+    `docText` under the independent W3C Functional-Style Syntax specification `Reads`. -/
+structure ParsedClosure (docText : String) where
+  closure : ResolvedOFNClosure
+  textProof : Proved (ReadsText docText closure)
+
+/-- Parse `docText` (with optional `lib`), returning a `ReadsText` proof whenever `docText` is a
+    self-contained `.ofn` document with no `Import(...)` directives (via
+    `FunctionalSyntaxFast.parseDocumentWithId_sound`). Never parses any input twice. -/
+def parseClosureWithTextProof (docText : String) (lib : List (IRI × String))
+    (strictRDF : Bool := true) (keepAnnotations : Bool := strictRDF) (numWorkers : Nat := 4) :
+    Except String (ParsedClosure docText) :=
+  match RDF.StreamingXML.detectSyntaxFast docText with
+  | .fss =>
+    match hp : FunctionalSyntaxFast.parseDocumentWithId "doc:0" docText numWorkers with
+    | .error err => .error err
+    | .ok doc =>
+      if himp : doc.imports.isEmpty = true then
+        .ok {
+          closure := FunctionalSyntax.closureOfParsed doc
+          textProof := .yes (readsText_of_parseDocumentWithId docText numWorkers doc hp
+            (List.isEmpty_iff.mp himp))
+        }
+      else
+        (RDF.StreamingXML.resolveImportClosureFromFSSRoot doc lib strictRDF keepAnnotations numWorkers).map
+          fun c => { closure := c, textProof := .no }
+  | .rdfxml | .turtle =>
+    (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strictRDF keepAnnotations numWorkers).map
+      fun c => { closure := c, textProof := .no }
 
 end Sabrina.CLI

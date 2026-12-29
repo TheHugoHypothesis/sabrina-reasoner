@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Sabrina.Calculi.Tableau.SROIQD.Search
+import Sabrina.Frontend.IO.FunctionalSyntaxSpec
 import Sabrina.Kernel.Data.DataCertificates
 import Sabrina.Services.ABox.MaterializeComplete
 import Sabrina.Services.ABox.SWRLMaterialize
@@ -9,16 +10,20 @@ import Sabrina.Strategy.Pipeline.CompactEL
 /-!
 # What a verdict claims
 
-`lean_verified: true` is printed only by `verdictFields`, and only from a `Proved` value: a flag
-together with a proof, when the flag is set, of what the verdict says. The verdict string and
-the proposition both come from one `Claim`, so an answer cannot be printed under a verdict its
-proof does not support.
+`lean_verified: true` and `text_verified: true` are printed only by `verdictFields`, and only
+from a `Proved` value: a flag together with a proof, when the flag is set, of what the verdict
+says. The verdict string and the proposition both come from one `Claim`, so an answer cannot be
+printed under a verdict its proof does not support.
 
 Claims about a document are stated for the ontology and rules the parser returned, under the
 official semantics (`realDatatypeMap`, `realBuiltinSem`), with the rules applied to the named
-individuals of the document.
+individuals of the document. When the input is a self-contained `.ofn` document (no `Import(...)`,
+no rewritten restrictions, no dropped SQWRL queries, no SWRLTab expansion), `Claim.ofText` wraps
+the claim so `lean_verified: true` and `text_verified: true` speak about the raw `.ofn` text
+itself, linked to the parsed document via `FunctionalSyntaxSpec.Reads` and
+`FunctionalSyntaxFast.parseDocumentWithId_sound`.
 
-`scripts/check_trust.py` rejects any other CLI module that writes these two JSON fields.
+`scripts/check_trust.py` rejects any other CLI module that writes these three JSON fields.
 -/
 
 namespace Sabrina.CLI
@@ -66,6 +71,13 @@ def QuerySpec (c : ResolvedOFNClosure) (q : Axiom) (v : InclusionVerdict) : Prop
 inductive ConclusionVerdict where
   | entailed | refuted | independent | notEntailed | inconsistent
 
+/-- The raw `.ofn` text `text` reads (under the independent W3C Functional-Style Syntax
+    specification `FunctionalSyntaxSpec.Reads`) to a self-contained document with no `Import(...)`
+    whose axioms, rules and declarations are those of `c`. -/
+def ReadsText (text : String) (c : ResolvedOFNClosure) : Prop :=
+  ∃ doc, FunctionalSyntaxSpec.Reads "doc:0" text doc ∧ doc.imports = [] ∧
+    doc.ontology = c.ontology ∧ doc.rules = c.rules ∧ doc.declarations = c.declarations
+
 /-! ## Claims -/
 
 /-- An answer, as its verdict states it. -/
@@ -93,11 +105,31 @@ inductive Claim where
   /-- Justifications of an entailment. -/
   | explainEntailment (c : ResolvedOFNClosure) (q : Axiom)
       (r : Justification.Explained Justification.Source)
+  /-- A document claim tied to the raw `.ofn` text `text` via `FunctionalSyntaxSpec.Reads`. -/
+  | ofText (text : String) (cl : Claim)
   /-- Consistency of a problem given in the JSON syntax. -/
   | problem (p : SROIQD.Problem) (sat : Bool)
   | inclusion (p : SROIQD.Problem) (q : SROIQD.Inclusion) (v : InclusionVerdict)
   /-- A certificate for a ground data ontology. -/
   | data (o : Ontology) (cert : DataCertificates.Certificate)
+
+/-- The document closure a claim speaks about, when it is a document claim. -/
+def Claim.closure? : Claim → Option ResolvedOFNClosure
+  | .consistency c _ | .query c _ _ | .entailment c _ | .conclusion c _ _
+  | .classification c _ | .compact c _ | .realization c _ | .materialization c _ _ _ _
+  | .explainInconsistency c _ | .explainEntailment c _ _ => some c
+  | .ofText _ cl => cl.closure?
+  | .problem .. | .inclusion .. | .data .. => none
+
+/-- Whether a claim is wrapped in `ofText`, speaking about the raw input text itself. -/
+def Claim.isTextClaim : Claim → Bool
+  | .ofText .. => true
+  | _ => false
+
+/-- The raw `.ofn` text `text` reads to a self-contained document whose closure is the one `cl`
+    is about. -/
+def Claim.FromText (text : String) (cl : Claim) : Prop :=
+  ∃ c, cl.closure? = some c ∧ ReadsText text c
 
 def satVerdict (sat : Bool) : String := if sat then "SATISFIABLE" else "INCONSISTENT_ONTOLOGY"
 
@@ -124,6 +156,7 @@ def Claim.verdict : Claim → String
   | .materialization .. => "MATERIALIZED"
   | .explainInconsistency _ r => if r.holds then "EXPLAINED" else "SATISFIABLE"
   | .explainEntailment _ _ r => if r.holds then "EXPLAINED" else "NOT_ENTAILED"
+  | .ofText _ cl => cl.verdict
   | .data _ cert => match cert with
     | .model _ _ => "SATISFIABLE"
     | _ => "INCONSISTENT_ONTOLOGY"
@@ -171,6 +204,7 @@ def Claim.Holds : Claim → Prop
   | .explainEntailment c q r =>
     let N := SWRL.axiomNamedInds q
     (r.holds = true ↔ EntC c N [q]) ∧ JustSpec c (Justification.EntailsR (ruleInds c N) q) r
+  | .ofText text cl => cl.FromText text ∧ cl.Holds
   | .problem p sat => sat = true ↔ Satisfiable datatypeMap p.toOntology
   | .inclusion p q v => SROIQD.verdictClaim p q v
   | .data o cert => DataCertificates.Claim o cert
@@ -204,13 +238,18 @@ end Proved
 /-- A field that withdraws verification, for instance when part of the document was not read. -/
 def withdrawn : String × Json := ("lean_verified", toJson false)
 
+/-- A field that withdraws text-level verification. -/
+def textWithdrawn : String × Json := ("text_verified", toJson false)
+
 /-- `lean_verified` as an answer prints it. -/
 def verifiedField {cl : Claim} (p : Proved cl.Holds) : String × Json :=
   ("lean_verified", toJson p.verified)
 
-/-- The verdict of a claim and whether it is proved. -/
+/-- The verdict of a claim and whether it is proved. Document claims also carry `text_verified`,
+    which is `true` only when the claim is `Claim.ofText` and proved. -/
 def verdictFields (cl : Claim) (p : Proved cl.Holds) : List (String × Json) :=
-  [("verdict", toJson cl.verdict), verifiedField p]
+  [("verdict", toJson cl.verdict), verifiedField p] ++
+    if cl.closure?.isSome then [("text_verified", toJson (cl.isTextClaim && p.verified))] else []
 
 /-- The fields of a response that answers nothing: `UNKNOWN`, `UNSUPPORTED` and the like. -/
 def declinedFields (reason : String) : List (String × Json) :=
@@ -218,6 +257,8 @@ def declinedFields (reason : String) : List (String × Json) :=
 
 /-- `fields` can withdraw verification but not grant it. -/
 def onlyWithdraw (fields : List (String × Json)) : List (String × Json) :=
-  fields.filter fun (k, v) => k != "verdict" && (k != "lean_verified" || v == toJson false)
+  fields.filter fun (k, v) =>
+    k != "verdict" && (k != "lean_verified" || v == toJson false) &&
+      (k != "text_verified" || v == toJson false)
 
 end Sabrina.CLI

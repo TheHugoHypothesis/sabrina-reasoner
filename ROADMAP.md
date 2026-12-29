@@ -38,10 +38,7 @@ Ontologies with nominals are the weakest spot: 7% of them stay open, and 2 to 5%
 
 | Cause | Examples | What is needed |
 |---|---|---|
-| Long enumerations: `ObjectOneOf` becomes a right-nested disjunction, one label for every tail of the list | iso, odeClasses | A balanced tree of disjunctions. Splitting the list into assertions is not enough: the shared models need the partial disjunctions |
 | Strings that must fit several `xsd:pattern` facets | gfvo, `ore_ont_9600` | A search over tables of numbered automaton states, proved to find the same strings |
-| The check of nominals rejects the models that are found | figure9, figure10 | Compare `certNominals` with the specification: it may ask for more than it needs |
-| One `HasKey` axiom keeps an ontology away from the coupled classifier | lpdeskOnto | Keys in the coupled classifier. They concern named individuals only |
 | SWRL rules, mostly in ontologies that also have nominals | ecto, fypo, pcl | Not measured yet. First find out whether the ontology without its rules or the check of the rules takes the time |
 
 Half of these 5,000 ontologies are kept aside: only their totals are looked at, so that they still show whether SABRINA is tuned to what it was tested on.
@@ -58,8 +55,7 @@ An answer with `lean_verified: true` is proved for the ontology as SABRINA read 
 
 | Gap | What happens today | What is needed |
 |---|---|---|
-| RDF/XML, Turtle, the mapping from RDF to OWL, the choice of the format, and imports | Tested, not proved | The same as for `.ofn`: an independent definition, a total reference reader, and a proof that the fast reader agrees with it |
-| `lean_verified` and the text of the file | The label speaks about the parsed document, also for `.ofn`, where reading is proved | A `Claim` about the text, with `FunctionalSyntaxFast.parseDocumentWithId_sound` |
+| RDF/XML, Turtle, the mapping from RDF to OWL, the choice of the format, and imports | Tested, not proved (`text_verified: false`) | The same as for `.ofn`: an independent definition, a total reference reader, and a proof that the fast reader agrees with it |
 | "Always answers", from the W3C definition of OWL 2 DL | Proved under three assumptions: no `DisjointUnion` of `owl:Thing` or `owl:Nothing` (`NoBuiltinDisjointUnion`), no datatype defined twice (`NoDuplicateDatatypeDef`), and only patterns that SABRINA can read (`PatternsReadable`) | The program handles the first two, so only the proof is missing. For the third, `applicableFacet` must check the pattern |
 | `--dl-profile owl2-dl-strict` differs from the W3C text | It refuses valid ontologies (some trees of anonymous individuals, `HasKey` with an inverse, an assertion between anonymous individuals written twice, `DisjointUnion` of `owl:Thing`) and accepts some invalid ones (`owl:topDataProperty` in class expressions, some cycles through `owl:topObjectProperty`) | Make the check equal to `SpecDL.OWL2DLRegular`, and prove both directions |
 | Rules that read data values nobody asserted, next to `owl:real` or `owl:topDataProperty` | `UNKNOWN`, or an answer with `lean_verified: false` | A theorem that relates the data values of the two datatype maps, not only the axioms they satisfy |

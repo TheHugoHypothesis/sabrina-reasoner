@@ -206,31 +206,60 @@ private def Outcome.reply {A : Type} (basis : String) (fields : List (String × 
   | .unsupported reason => .unsupported reason fields
 
 /-- A document as the commands reason over it: SQWRL queries dropped, SWRL profile applied, restrictions that OWL 2 does
-    not allow read as unknown datatypes. -/
+    not allow read as unknown datatypes. When the input was a self-contained `.ofn` document and
+    none of those rewrites changed it, `textProof` ties the closure back to `docText` via `Reads`. -/
 private structure Loaded where
+  docText : String
   closure : ResolvedOFNClosure
+  textProof : Proved (ReadsText docText closure)
   nSQWRL : Nat
   unread : Unread
   originals : Originals
   profileFields : List (String × Json)
 
-private def loadDoc (strict : Bool) (parsed : Except String ResolvedOFNClosure) (prof : SWRLProfile) (w : Nat)
-    (context : List (String × Json)) : Except Json Loaded :=
+private def loadDoc (strict : Bool) {docText : String} (parsed : Except String (ParsedClosure docText))
+    (prof : SWRLProfile) (w : Nat) (context : List (String × Json)) : Except Json Loaded :=
   match parsed with
   | .error err => .error (decline "UNSUPPORTED"
       (("reason", toJson s!"parse/import error: {err}") :: context))
-  | .ok closure =>
-    let (closure, n) := dropSQWRLQueries closure
-    let (closure, unread, originals) := Observability.timed "read_restrictions"
-      (fun _ => readDocumentWithOriginals strict closure)
+  | .ok pc =>
+    let closure0 := pc.closure
+    let sq := dropSQWRLQueries closure0
+    let closure1 := sq.1
+    let n := sq.2
+    let tp1 : Proved (ReadsText docText closure1) :=
+      if hn : n = 0 then pc.textProof.imp fun h => by
+        show ReadsText docText (dropSQWRLQueries closure0).1
+        rw [dropSQWRLQueries_eq_of_zero hn]; exact h
+      else .no
+    let rd := Observability.timed "read_restrictions"
+      (fun _ => readDocumentWithOriginals strict closure1)
       (fun r => [("unread", .nat r.2.1.length)])
-    match prepareSWRLProfile prof closure w with
-    | .ok (closure, fields) => .ok ⟨closure, n, unread, originals, fields⟩
+    let closure2 := rd.1
+    let unread := rd.2.1
+    let originals := rd.2.2
+    let tp2 : Proved (ReadsText docText closure2) :=
+      if hu : unread = [] then
+        tp1.imp fun h => by
+          show ReadsText docText (readDocumentWithOriginals strict closure1).1
+          rw [readDocumentWithOriginals_eq_of_empty hu]; exact h
+      else .no
+    match hprep : prepareSWRLProfile prof closure2 w with
+    | .ok (closure3, fields) =>
+      let tp3 : Proved (ReadsText docText closure3) :=
+        if hno : (!(prof == .swrltab && closure2.rules.any SWRL.SWRLTab.hasMetaBuiltin)) = true then
+          tp2.imp fun h => (prepareSWRLProfile_eq hno hprep).symm ▸ h
+        else .no
+      .ok ⟨docText, closure3, tp3, n, unread, originals, fields⟩
     | .error err => .error (declineSQWRL n "UNSUPPORTED" (("reason", toJson err) :: context))
 
 private def Loaded.answer (d : Loaded) (cl : Claim) (p : Proved cl.Holds)
-    (fields : List (String × Json)) : Json :=
-  answerSQWRL d.nSQWRL cl p (fields ++ d.profileFields ++ unreadFields d.unread)
+    (fields : List (String × Json)) (hcl : cl.closure? = some d.closure := by rfl) : Json :=
+  let extra := fields ++ d.profileFields ++ unreadFields d.unread
+  if d.unread.isEmpty && d.textProof.verified then
+    answerSQWRL d.nSQWRL (.ofText d.docText cl)
+      ((d.textProof.and p).imp fun ⟨htxt, h⟩ => ⟨⟨d.closure, hcl, htxt⟩, h⟩) extra
+  else answerSQWRL d.nSQWRL cl p extra
 
 private def Loaded.decline (d : Loaded) (verdict : String) (fields : List (String × Json)) : Json :=
   declineSQWRL d.nSQWRL verdict (fields ++ d.profileFields ++ unreadFields d.unread)
@@ -387,7 +416,7 @@ private def runConsistency (id ofnText : String) (lib : List (IRI × String))
     (opts : QueryOptions) : UInt32 × Json := Id.run do
   if id.isEmpty then return (2, decline "UNSUPPORTED" [("reason", toJson "empty ontology ID")])
   let context := [requestScope id opts]
-  let d ← match loadDoc opts.strictOwl2DL (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
+  let d ← match loadDoc opts.strictOwl2DL (parseClosureWithTextProof ofnText lib opts.strictOwl2DL)
       opts.swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -572,7 +601,7 @@ private def runQuery (id ofnText queryText : String) (lib : List (IRI × String)
     (opts : QueryOptions) : UInt32 × Json := Id.run do
   if id.isEmpty then return (2, decline "UNSUPPORTED" [("reason", toJson "empty ontology ID")])
   let context := [requestScope id opts, ("query", toJson queryText)]
-  let d ← match loadDoc opts.strictOwl2DL (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
+  let d ← match loadDoc opts.strictOwl2DL (parseClosureWithTextProof ofnText lib opts.strictOwl2DL)
       opts.swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -613,7 +642,7 @@ private def runConclusionQuery (id ofnText conclText : String) (lib : List (IRI 
         (("reason", toJson s!"conclusion parse/import error: {err}") :: context))
   if !concl.rules.isEmpty then
     return (2, decline "UNSUPPORTED" (("reason", toJson "conclusion contains SWRL rules") :: context))
-  let d ← match loadDoc opts.strictOwl2DL (RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib opts.strictOwl2DL)
+  let d ← match loadDoc opts.strictOwl2DL (parseClosureWithTextProof ofnText lib opts.strictOwl2DL)
       opts.swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -763,8 +792,8 @@ private def runClassifyDocumentCore (id docText : String) (lib : List (IRI × St
     UInt32 × Json := Id.run do
   let context := serviceScope "owl2-classify-v1" id strict swrlProfile
   let parsed := Observability.timed "parse"
-      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict strict numWorkers)
-      (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => [])
+      (fun _ => parseClosureWithTextProof docText lib strict strict numWorkers)
+      (fun r => match r with | .ok pc => [("axioms", .nat pc.closure.ontology.length)] | .error _ => [])
   let d ← match loadDoc strict parsed swrlProfile numWorkers context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -855,7 +884,7 @@ def runRealize (j : Json) (cliStrict : Bool := false)
   let strict := strict || dl?.any DLProfile.isStrict
   let swrlProfile := swrl?.getD cliSWRL
   let context := serviceScope "owl2-realize-v1" id strict swrlProfile
-  let d ← match loadDoc strict (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
+  let d ← match loadDoc strict (parseClosureWithTextProof docText lib strict)
       swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)
@@ -909,8 +938,8 @@ def runMaterializeDocument (id docText : String) (lib : List (IRI × String))
     UInt32 × Json × Option String := Id.run do
   let context := serviceScope "owl2-materialize-v1" id strict swrlProfile
   let parsed := Observability.timed "parse"
-      (fun _ => RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict true numWorkers)
-      (fun r => match r with | .ok c => [("axioms", .nat c.ontology.length)] | .error _ => [])
+      (fun _ => parseClosureWithTextProof docText lib strict true numWorkers)
+      (fun r => match r with | .ok pc => [("axioms", .nat pc.closure.ontology.length)] | .error _ => [])
   let d ← match loadDoc strict parsed swrlProfile numWorkers context with
     | .ok d => pure d
     | .error r => return (2, r, none)
@@ -1099,7 +1128,7 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
     (swrlProfile : SWRLProfile := .dlSafe) : UInt32 × Json := Id.run do
   let context := serviceScope "owl2-explain-v1" id strict swrlProfile ++
     (queryText?.toList.map fun t => ("query", toJson t))
-  let d ← match loadDoc strict (RDF.StreamingXML.resolveImportClosureAutoFast docText lib strict)
+  let d ← match loadDoc strict (parseClosureWithTextProof docText lib strict)
       swrlProfile 8 context with
     | .ok d => pure d
     | .error r => return (2, r)

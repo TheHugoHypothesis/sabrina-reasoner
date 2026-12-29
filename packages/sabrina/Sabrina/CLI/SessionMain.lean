@@ -44,11 +44,14 @@ open Sabrina.CLI.Common (checkRoleRestrictions)
 
 /-- What is cached for the active document, rebuilt after every assert and retract. It keeps the
     split into loaded axioms and assertions, so that answers of the live engines apply to it. -/
-private structure Prepared (base : Ontology) where
+private structure Prepared (base : Ontology) (tboxText : String) where
   /-- The active document with the session's SWRL profile applied. -/
   c : ResolvedOFNClosure
   abox : List Asserted
   ontology_eq : c.ontology = base ++ assertedAxioms abox
+  /-- When the active document is still the unchanged self-contained `.ofn` TBox text, a proof of
+      `ReadsText tboxText c`. -/
+  textProof : Proved (ReadsText tboxText c) := .no
   /-- Computed by the first answer of the live RL engine. -/
   names : Thunk { l : List IRI // l = rlNames c }
   /-- Consistency, once a request needed it, with the mode of the route that decided it. -/
@@ -56,13 +59,19 @@ private structure Prepared (base : Ontology) where
   /-- Pool of models found by the fast rule check (capped at 8). -/
   models : List (KeptModel c) := []
 
+private def baseClosure (decls : List EntityDecl) (ont : Ontology) (rules : List SWRL.SWRLRule) :
+    ResolvedOFNClosure :=
+  { prefixes := [], declarations := decls, annotationAxioms := [], ontology := ont, rules := rules }
+
 private structure SessionState where
   loaded : Bool := false
   tboxId : String := ""
+  tboxText : String := ""
   prefixes : PrefixMap := []
   declarations : List EntityDecl := []
   baseOnt : Ontology := []
   rules : List SWRL.SWRLRule := []
+  tboxTextProof : Proved (ReadsText tboxText (baseClosure declarations baseOnt rules)) := .no
   baseIndex : Option ModuleExtraction.LocalityIndex := none
   elBase : Option (ELBase baseOnt) := none
   elState : Option IncrementalState := none
@@ -82,9 +91,9 @@ private structure SessionState where
   originals : Originals := {}
   /-- Emptied when the active document changes and rebuilt by the next request, so a batch of
       asserts and retracts costs nothing here. -/
-  prepared : Option (Prepared baseOnt) := none
+  prepared : Option (Prepared baseOnt tboxText) := none
 
-private def SessionState.setPrepared (st : SessionState) (p : Prepared st.baseOnt) : SessionState :=
+private def SessionState.setPrepared (st : SessionState) (p : Prepared st.baseOnt st.tboxText) : SessionState :=
   { st with prepared := some p }
 
 /-- The EL engine holds this assertion: a plain fact without auxiliary names. -/
@@ -125,14 +134,27 @@ private def activeClosure (st : SessionState) : ResolvedOFNClosure :=
 
 /-- The prepared document, from the cache when it is filled (SWRLTab expansion uses the active
     ontology as its base). -/
-private def prepare (st : SessionState) : Except String (Prepared st.baseOnt) :=
+private def prepare (st : SessionState) : Except String (Prepared st.baseOnt st.tboxText) :=
   match st.prepared with
   | some p => .ok p
-  | none => match prepareSWRLProfile st.swrlProfile (activeClosure st) st.workers with
+  | none => match hprep : prepareSWRLProfile st.swrlProfile (activeClosure st) st.workers with
     | .error err => .error err
     | .ok (c, _) =>
       if h : c.ontology = st.baseOnt ++ assertedAxioms st.aboxByName then
-        .ok { c, abox := st.aboxByName, ontology_eq := h, names := .mk fun _ => ⟨_, rfl⟩ }
+        let textProof : Proved (ReadsText st.tboxText c) :=
+          if hab : st.aboxByName.isEmpty = true then
+            if hno : (!(st.swrlProfile == .swrltab && (activeClosure st).rules.any SWRL.SWRLTab.hasMetaBuiltin)) = true then
+              st.tboxTextProof.imp fun htxt => by
+                have hceq := prepareSWRLProfile_eq hno hprep
+                have hnil := List.isEmpty_iff.mp hab
+                rcases htxt with ⟨doc, hr, himp, ho, hru, hd⟩
+                refine ⟨doc, hr, himp, ?_, ?_, ?_⟩
+                · rw [hceq]; simp [activeClosure, baseClosure, hnil, assertedAxioms, ho]
+                · rw [hceq]; exact hru
+                · rw [hceq]; exact hd
+            else .no
+          else .no
+        .ok { c, abox := st.aboxByName, ontology_eq := h, textProof, names := .mk fun _ => ⟨_, rfl⟩ }
       else .error "the SWRL profile changed the ontology"
 
 private def profileFields (st : SessionState) : List (String × Json) :=
@@ -145,9 +167,15 @@ private def said (cmd : String) (fields : List (String × Json)) : List (String 
   ("ok", toJson true) :: ("cmd", toJson cmd) :: fields
 
 /-- An answer about the document `c`: the verdict and the label come from the claim. -/
-private def answerJson (st : SessionState) (c : ResolvedOFNClosure) (cmd : String) (cl : Claim)
-    (p : Proved cl.Holds) (fields : List (String × Json)) : Json :=
-  Json.mkObj (said cmd (verdictFields cl p ++ answerFields p.verified
+private def answerJson (st : SessionState) (c : ResolvedOFNClosure)
+    (textProof : Proved (ReadsText st.tboxText c)) (cmd : String) (cl : Claim)
+    (p : Proved cl.Holds) (fields : List (String × Json))
+    (hcl : cl.closure? = some c := by rfl) : Json :=
+  let ⟨cl', p'⟩ : (cl' : Claim) × Proved cl'.Holds :=
+    if st.unread.isEmpty && textProof.verified then
+      ⟨.ofText st.tboxText cl, (textProof.and p).imp fun ⟨htxt, h⟩ => ⟨⟨c, hcl, htxt⟩, h⟩⟩
+    else ⟨cl, p⟩
+  Json.mkObj (said cmd (verdictFields cl' p' ++ answerFields p'.verified
     (fields ++ realSemanticsField st.swrlProfile c :: dataClosedFields c ++ unreadFields st.unread)))
 
 private def unknownJson (cmd reason : String) (fields : List (String × Json) := []) : Json :=
@@ -225,20 +253,38 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     | some sj => match Strategy.ofJson sj with
       | .ok s => pure s
       | .error err => return fail s!"invalid strategy: {err}"
-  let closure ← match RDF.StreamingXML.resolveImportClosureAutoFast ofnText lib strict strict workers with
+  let pc ← match parseClosureWithTextProof ofnText lib strict strict workers with
     | .ok r => pure r
     | .error err => return fail s!"parse/import error: {err}"
   -- SQWRL queries are not axioms (see `Sabrina.CLI.SQWRL`).
-  let (closure, nSQWRL) := Sabrina.CLI.dropSQWRLQueries closure
+  let sq := Sabrina.CLI.dropSQWRLQueries pc.closure
+  let closure1 := sq.1
+  let nSQWRL := sq.2
+  let tp1 : Proved (ReadsText ofnText closure1) :=
+    if hn : nSQWRL = 0 then pc.textProof.imp fun h => by
+      show ReadsText ofnText (Sabrina.CLI.dropSQWRLQueries pc.closure).1
+      rw [dropSQWRLQueries_eq_of_zero hn]; exact h
+    else .no
   if strict then
     if let some err := Sabrina.Observability.timed "strict_typing"
-        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure.declarations
-          closure.annotationAxioms closure.ontology closure.rules)
+        (fun _ => StrictTyping.diagnoseStrictTypedOWL2DLWithRules closure1.declarations
+          closure1.annotationAxioms closure1.ontology closure1.rules)
         (fun r => [("ok", .bool r.isNone)]) then
       return fail err
-  let (closure, unread, originals) := readDocumentWithOriginals strict closure
+  let rd := readDocumentWithOriginals strict closure1
+  let closure := rd.1
+  let unread := rd.2.1
+  let originals := rd.2.2
+  let tp2 : Proved (ReadsText ofnText closure) :=
+    if hu : unread = [] then
+      tp1.imp fun h => by
+        show ReadsText ofnText (readDocumentWithOriginals strict closure1).1
+        rw [readDocumentWithOriginals_eq_of_empty hu]; exact h
+    else .no
   let prefixes := closure.prefixes
   let ont := closure.ontology
+  let tboxTP : Proved (ReadsText ofnText (baseClosure closure.declarations ont closure.rules)) :=
+    tp2.imp fun ⟨doc, hr, himp, ho, hru, hd⟩ => ⟨doc, hr, himp, ho, hru, hd⟩
   if !closure.rules.isEmpty then
     if let some err := SWRL.diagnoseDLSafeRules closure.rules then
       return fail err
@@ -281,10 +327,12 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
   let st : SessionState := {
     loaded := true
     tboxId := id
+    tboxText := ofnText
     prefixes := prefixes
     declarations := closure.declarations
     baseOnt := ont
     rules := closure.rules
+    tboxTextProof := tboxTP
     baseIndex := some (ModuleExtraction.LocalityIndex.build ont)
     elBase := elBase
     elState := elState
@@ -405,12 +453,12 @@ private def handleRetract (st : SessionState) (obj : Std.TreeMap.Raw String Json
 
 /-- Contradictions of the live RL engine, checked for the active document. A stored proof that no
     longer checks is ignored. -/
-private def liveClash (st : SessionState) (p : Prepared st.baseOnt) :
+private def liveClash (st : SessionState) (p : Prepared st.baseOnt st.tboxText) :
     Option (Proved (Claim.consistency p.c false).Holds) :=
   st.rlState.bind fun rl => rlClash p.names.get p.ontology_eq rl
 
 /-- Consistency by the live engines, with the mode and the certificate. -/
-private def liveConsistency (st : SessionState) (p : Prepared st.baseOnt) :
+private def liveConsistency (st : SessionState) (p : Prepared st.baseOnt st.tboxText) :
     Option (ConsAnswer p.c × String × List (String × Json)) :=
   let el? := if st.sroiqdOnlyCount != 0 then none else
     if hr : p.c.rules.isEmpty = true then
@@ -444,7 +492,7 @@ private def consistencyRuled (st : SessionState) (c : ResolvedOFNClosure) :
 
 /-- Consistency of a document without rules: the classification engines, and the bounded search
     when they cannot decide or the request sets limits. The last component is a declined reply. -/
-private def consistencyFree (st : SessionState) (p : Prepared st.baseOnt) (hr : p.c.rules = [])
+private def consistencyFree (st : SessionState) (p : Prepared st.baseOnt st.tboxText) (hr : p.c.rules = [])
     (obj : Std.TreeMap.Raw String Json compare) :
     Except Json (ConsAnswer p.c × String × List (String × Json)) := Id.run do
   let cmd := "check_consistency"
@@ -474,7 +522,7 @@ private def handleCheckConsistency (st : SessionState)
   let reply := fun (a : ConsAnswer p.c) (mode : String) (extra : List (String × Json))
       (models : List (KeptModel p.c)) =>
     (st.setPrepared { p with consistent := some (a, mode), models := models },
-      answerJson st p.c cmd (.consistency p.c a.1) a.2 (("mode", toJson mode) :: extra))
+      answerJson st p.c p.textProof cmd (.consistency p.c a.1) a.2 (("mode", toJson mode) :: extra))
   if let some (a, mode, extra) := liveConsistency st p then return reply a mode extra p.models
   if hr : p.c.rules.isEmpty = true then
     match consistencyFree st p (isEmpty_nil hr) obj with
@@ -488,11 +536,11 @@ private def handleCheckConsistency (st : SessionState)
     | (.unsupported reason, _) => return (st.setPrepared p, unsupportedJson cmd reason)
 
 /-- A query on a document without rules: the live EL state, then the ⊥-module. -/
-private def queryFree (st : SessionState) (p : Prepared st.baseOnt) (hr : p.c.rules = [])
+private def queryFree (st : SessionState) (p : Prepared st.baseOnt st.tboxText) (hr : p.c.rules = [])
     (q : Axiom) (shown : String × Json) (obj : Std.TreeMap.Raw String Json compare) : Json := Id.run do
   let cmd := "query"
   let say := fun (a : QueryAnswer p.c q) (mode : String) (extra : List (String × Json)) =>
-    answerJson st p.c cmd (.query p.c q a.1) a.2 (shown :: ("mode", toJson mode) :: extra)
+    answerJson st p.c p.textProof cmd (.query p.c q a.1) a.2 (shown :: ("mode", toJson mode) :: extra)
   if st.sroiqdOnlyCount == 0 then
     if let (some B, some inc) := (st.elBase, st.elState) then
       match elQuery hr p.ontology_eq B inc q with
@@ -510,7 +558,7 @@ private def queryFree (st : SessionState) (p : Prepared st.baseOnt) (hr : p.c.ru
         | _ =>
           let fields := shown :: ("mode", toJson "el-incremental") ::
             ("consistency_checked", toJson false) :: extra
-          return answerJson st p.c cmd (.entailment p.c q) h fields
+          return answerJson st p.c p.textProof cmd (.entailment p.c q) h fields
       | none => pure ()
   if let some h := liveClash st p then
     return say ⟨.inconsistent, h.imp fun h => query_inconsistent (not_satC h)⟩ "rl-incremental" []
@@ -553,15 +601,17 @@ private def queryFree (st : SessionState) (p : Prepared st.baseOnt) (hr : p.c.ru
   | .rejected => return Json.mkObj (("ok", toJson false) :: shown :: declinedFields "REJECTED")
   | .outside => return orUnsupported (byModule ())
 
-private def queryJson {c : ResolvedOFNClosure} {q : Axiom} (st : SessionState) (a : QueryAnswer c q)
+private def queryJson {c : ResolvedOFNClosure} {q : Axiom} (st : SessionState)
+    (tp : Proved (ReadsText st.tboxText c)) (a : QueryAnswer c q)
     (shown : String × Json) (mode : String) (extra : List (String × Json) := []) : Json :=
-  answerJson st c "query" (.query c q a.1) a.2 (shown :: ("mode", toJson mode) :: extra)
+  answerJson st c tp "query" (.query c q a.1) a.2 (shown :: ("mode", toJson mode) :: extra)
 
-private def settledJson {c : ResolvedOFNClosure} {q : Axiom} (st : SessionState) (consistent : Bool)
+private def settledJson {c : ResolvedOFNClosure} {q : Axiom} (st : SessionState)
+    (tp : Proved (ReadsText st.tboxText c)) (consistent : Bool)
     (a : QueryAnswer c q) (shown : String × Json) (mode : String) (extra : List (String × Json)) :
     Json :=
   match settleQuery st.swrlProfile consistent a mode with
-  | .answered a mode => queryJson st a shown mode extra
+  | .answered a mode => queryJson st tp a shown mode extra
   | .unknown reason => unknownJson "query" reason [shown]
   | .unsupported reason => unsupportedJson "query" reason [shown]
 
@@ -570,46 +620,47 @@ private def inconsistentAnswer {c : ResolvedOFNClosure} (q : Axiom)
   ⟨.inconsistent, h.imp fun h => query_inconsistent (not_satC h)⟩
 
 /-- Entailment by rule-aware consistency. -/
-private def queryByConsistency (st : SessionState) (c : ResolvedOFNClosure) (q : Axiom)
+private def queryByConsistency (st : SessionState) (c : ResolvedOFNClosure)
+    (tp : Proved (ReadsText st.tboxText c)) (q : Axiom)
     (shown : String × Json) (consistent : Bool) : Json :=
   match queryByRules c q st.workers st.strategy st.swrlProfile consistent with
   | .answered a engine =>
-    queryJson st a shown "consistency-reduction" [("engine", toJson engine)]
+    queryJson st tp a shown "consistency-reduction" [("engine", toJson engine)]
   | .unknown reason => unknownJson "query" reason [shown]
   | .unsupported reason => unsupportedJson "query" reason [shown]
 
 /-- A query on a document with rules, after its consistency was decided as far as possible;
     reuses the models found so far. -/
-private def queryKnown (st : SessionState) (p : Prepared st.baseOnt) (q : Axiom)
+private def queryKnown (st : SessionState) (p : Prepared st.baseOnt st.tboxText) (q : Axiom)
     (shown : String × Json) : SessionState × Json :=
   match p.consistent with
   | some (⟨false, h⟩, mode) =>
-    (st.setPrepared p, queryJson st (inconsistentAnswer q h) shown mode)
-  | none => (st.setPrepared p, queryByConsistency st p.c q shown false)
+    (st.setPrepared p, queryJson st p.textProof (inconsistentAnswer q h) shown mode)
+  | none => (st.setPrepared p, queryByConsistency st p.c p.textProof q shown false)
   | some (⟨true, h⟩, _) =>
     let hs : Proved (SatC p.c) := h.imp fun h => h.mp rfl
     match st.rlState.bind fun rl => rlEntailed p.names.get p.ontology_eq rl q hs with
-    | some a => (st.setPrepared p, queryJson st a shown "rl-incremental")
+    | some a => (st.setPrepared p, queryJson st p.textProof a shown "rl-incremental")
     | none =>
       -- The exact search has run already (`queryRuled`); the fast check would repeat it.
       if openEligible p.c st.swrlProfile then
-        (st.setPrepared p, queryByConsistency st p.c q shown true) else
+        (st.setPrepared p, queryByConsistency st p.c p.textProof q shown true) else
       let (a?, models) := queryFast p.c q (some hs) p.models
       let st' := st.setPrepared { p with models := (models ++ p.models).take 8 }
       match a? with
-      | some a => (st', settledJson st true a shown "sroiqd-swrl-fast"
+      | some a => (st', settledJson st p.textProof true a shown "sroiqd-swrl-fast"
           [("decision_basis", toJson "sroiqd-swrl-dl-safe-reduction-v1")])
-      | none => (st', queryByConsistency st p.c q shown true)
+      | none => (st', queryByConsistency st p.c p.textProof q shown true)
 
-private def queryRuled (st : SessionState) (p : Prepared st.baseOnt) (q : Axiom)
+private def queryRuled (st : SessionState) (p : Prepared st.baseOnt st.tboxText) (q : Axiom)
     (shown : String × Json) : SessionState × Json :=
   if st.swrlProfile == .boundedSuccessor then
-    (st.setPrepared p, queryByConsistency st p.c q shown false)
+    (st.setPrepared p, queryByConsistency st p.c p.textProof q shown false)
   else match liveClash st p with
   | some h => queryKnown st { p with consistent := some (⟨false, h⟩, "rl-incremental") } q shown
   | none =>
     match if openEligible p.c st.swrlProfile then queryOpen p.c q else none with
-    | some a => (st.setPrepared p, queryJson st a shown "sroiqd-swrl-data-cegar"
+    | some a => (st.setPrepared p, queryJson st p.textProof a shown "sroiqd-swrl-data-cegar"
         [("decision_basis", toJson "sroiqd-swrl-data-cegar-v1")])
     | none =>
       if p.consistent.isSome then queryKnown st p q shown else
@@ -657,7 +708,7 @@ private def handleClassify (st : SessionState) (_ : Std.TreeMap.Raw String Json 
   let resp := match result with
     | .answered a engine =>
       let h := a.1.hier
-      answerJson st c cmd (.classification c a.1) a.2 [
+      answerJson st c p.textProof cmd (.classification c a.1) a.2 [
         ("engine", toJson engine),
         ("consistent", toJson h.consistent),
         ("classes", toJson h.classes),
@@ -679,7 +730,7 @@ private def handleRealize (st : SessionState) (_ : Std.TreeMap.Raw String Json c
   let resp := match realizeDoc p.c st.workers st.strategy st.swrlProfile with
     | .answered (a, bounded) engine =>
       let r := a.1
-      answerJson st p.c cmd (.realization p.c r) a.2 ([
+      answerJson st p.c p.textProof cmd (.realization p.c r) a.2 ([
         ("engine", toJson engine),
         ("consistent", toJson r.consistent), ("individuals", toJson r.individuals),
         ("entries", toJson (r.entries.map fun e => Json.mkObj [
@@ -718,12 +769,12 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
     (if s.bounded then [("rule_reduction", toJson "bounded-successor")] else [])
   let resp := match q? with
     | none => match explainInconsistencyDoc c maxJ st.workers st.strategy st.swrlProfile st.originals with
-      | .answered s engine => answerJson st c cmd (.explainInconsistency c s.answer.1) s.answer.2
+      | .answered s engine => answerJson st c p.textProof cmd (.explainInconsistency c s.answer.1) s.answer.2
           (("kind", toJson "inconsistency") :: ("inconsistent", toJson s.answer.1.holds) :: shown s engine)
       | .unknown reason => unknownJson cmd reason
       | .unsupported reason => errorJson cmd reason
     | some (q, text) => match explainEntailmentDoc c q maxJ st.workers st.strategy st.swrlProfile st.originals with
-      | .answered s engine => answerJson st c cmd (.explainEntailment c q s.answer.1) s.answer.2
+      | .answered s engine => answerJson st c p.textProof cmd (.explainEntailment c q s.answer.1) s.answer.2
           (("kind", toJson "entailment") :: ("query", toJson text) ::
             ("entailed", toJson s.answer.1.holds) :: shown s engine)
       | .unknown reason => unknownJson cmd reason [("query", toJson text)]

@@ -108,7 +108,7 @@ def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
   -- RDF triples the lenient mapping left out: the reasoner sees only part of the document, so
   -- no answer is claimed verified for the document (`withdrawn` comes after the verdict).
   let unmapped : List (String × Json) := if closure.unmappedTriples == 0 then [] else
-    [("unmapped_triples", toJson closure.unmappedTriples), withdrawn]
+    [("unmapped_triples", toJson closure.unmappedTriples), withdrawn, textWithdrawn]
   if closure.rules.isEmpty then return (closure, realSemanticsField profile closure :: unmapped)
   let mut closure := closure
   let mut extra : List (String × Json) := []

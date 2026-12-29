@@ -39,9 +39,10 @@ def Originals.addAxiom (orig : Originals) (rewritten original : Axiom) : Origina
 
 /-- `warnings` for an answer about a reading, and no verification. -/
 def unreadFields (bad : Unread) : List (String × Json) :=
-  if bad.isEmpty then [] else [("warnings", toJson (bad.eraseDups.map fun (t, f) => warning t f)), withdrawn]
+  if bad.isEmpty then []
+  else [("warnings", toJson (bad.eraseDups.map fun (t, f) => warning t f)), withdrawn, textWithdrawn]
 
-private def isBad (d : DataRange) : Bool := !(invalid d).isEmpty
+def isBad (d : DataRange) : Bool := !(invalid d).isEmpty
 
 /-- The reading of a document, together with a map back to the original axioms and rules for
     displaying justifications. -/

@@ -45,3 +45,4 @@ import SabrinaTests.StreamingRDFXMLTests
 import SabrinaTests.CoupledTableauTests
 import SabrinaTests.StrategyTests
 import SabrinaTests.RealSemanticsTests
+import SabrinaTests.TextClaimTests

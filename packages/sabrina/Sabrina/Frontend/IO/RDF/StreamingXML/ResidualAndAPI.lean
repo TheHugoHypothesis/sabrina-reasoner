@@ -1284,30 +1284,12 @@ private def FastRawDoc.finalize (strictRDF : Bool) (closureDecls : List EntityDe
   | .rdfxml d => finalizeStreamedDoc d strictRDF closureDecls
   | .turtle docId g _ _ _ _ => mapRDFGraph docId g strictRDF closureDecls
 
-/-- Streaming drop-in replacement for `OWLMapping.resolveImportClosureAuto`,
-    preserving exact W3C §3.1.2 Table 5 `AllDecl(G)` multi-document declaration
-    sharing and `strictRDF` validation while avoiding `XMLNode` / `RDFGraph`
-    materialization for RDF/XML inputs. Set `keepAnnotations := false` when the
-    caller does not inspect `annotationAxioms` (e.g. non-strict classification /
-    saturation / query). -/
-def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × String))
-    (strictRDF : Bool := true) (keepAnnotations : Bool := strictRDF) (numWorkers : Nat := 4) :
-    Except String ResolvedOFNClosure := do
-  let keepAnn := keepAnnotations || strictRDF
-  let rootRaw ← parseFastRawWithId "doc:0" rootText keepAnn numWorkers
+private def resolveImportClosureFromRaw (rootRaw : FastRawDoc) (library : List (IRI × String))
+    (strictRDF keepAnn : Bool) (numWorkers : Nat) : Except String ResolvedOFNClosure := do
   -- Fast path: single-document closure with no imports (avoids building closureDecls copy!)
   if rootRaw.imports.isEmpty then
     let doc ← rootRaw.finalize strictRDF []
-    return {
-      prefixes := doc.prefixes
-      declarations := doc.declarations
-      annotationAxioms := doc.annotationAxioms
-      ontology := doc.ontology
-      ontologyIRI := doc.ontologyIRI
-      versionIRI := doc.versionIRI
-      rules := doc.rules
-      unmappedTriples := doc.unmappedTriples
-    }
+    return FunctionalSyntax.closureOfParsed doc
   let mut parsedLib : List (IRI × FastRawDoc) := []
   let mut idx := 1
   for (key, text) in library do
@@ -1374,5 +1356,25 @@ def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × Str
     rules := allRules.toList
     unmappedTriples := unmapped
   }
+
+/-- Resolve an import closure starting from an already-parsed Functional-Style Syntax root document
+    without re-parsing the root text. -/
+def resolveImportClosureFromFSSRoot (rootDoc : ParsedDocument) (library : List (IRI × String))
+    (strictRDF : Bool := true) (keepAnnotations : Bool := strictRDF) (numWorkers : Nat := 4) :
+    Except String ResolvedOFNClosure :=
+  resolveImportClosureFromRaw (.fss rootDoc) library strictRDF (keepAnnotations || strictRDF) numWorkers
+
+/-- Streaming drop-in replacement for `OWLMapping.resolveImportClosureAuto`,
+    preserving exact W3C §3.1.2 Table 5 `AllDecl(G)` multi-document declaration
+    sharing and `strictRDF` validation while avoiding `XMLNode` / `RDFGraph`
+    materialization for RDF/XML inputs. Set `keepAnnotations := false` when the
+    caller does not inspect `annotationAxioms` (e.g. non-strict classification /
+    saturation / query). -/
+def resolveImportClosureAutoFast (rootText : String) (library : List (IRI × String))
+    (strictRDF : Bool := true) (keepAnnotations : Bool := strictRDF) (numWorkers : Nat := 4) :
+    Except String ResolvedOFNClosure := do
+  let keepAnn := keepAnnotations || strictRDF
+  let rootRaw ← parseFastRawWithId "doc:0" rootText keepAnn numWorkers
+  resolveImportClosureFromRaw rootRaw library strictRDF keepAnn numWorkers
 
 end Sabrina.OWL2.RDF.StreamingXML

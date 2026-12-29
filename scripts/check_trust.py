@@ -129,7 +129,7 @@ run_cmd do
 """
 
 
-LABEL_FIELDS = re.compile(r'"(?:verdict|lean_verified)"')
+LABEL_FIELDS = re.compile(r'"(?:verdict|lean_verified|text_verified)"')
 LABEL_WRITERS = {"Claim.lean", "Response.lean"}
 
 
