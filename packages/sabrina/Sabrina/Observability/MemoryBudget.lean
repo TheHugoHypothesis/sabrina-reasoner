@@ -41,9 +41,15 @@ private def givesBack (level : Nat) : BaseIO Bool := do
   match (← attemptsRef.get)[tid]? with
   | some true => return true
   | some false =>
-    let asked ← if level ≥ 3 then pure true else giveBackRef.modifyGet fun asked => (asked, false)
-    if asked then attemptsRef.modify (·.insert tid true)
-    return asked
+    if level ≥ 3 then
+      attemptsRef.modify (·.insert tid true)
+      return true
+    let asked ← giveBackRef.modifyGet fun asked => (asked, false)
+    if !asked then return false
+    -- At level 2 only give back while another attempt is still active beside this one.
+    attemptsRef.modifyGet fun m =>
+      let other := m.fold (init := false) fun acc t gave => acc || (t != tid && !gave)
+      if other then (true, m.insert tid true) else (false, m)
   | none =>
     if level ≥ 3 then memoryShortRef.set true
     return level ≥ 3

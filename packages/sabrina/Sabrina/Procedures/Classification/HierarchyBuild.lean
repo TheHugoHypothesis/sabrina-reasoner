@@ -49,7 +49,7 @@ def mapParallel {α β : Type} (workers : Nat) (f : α → β) (xs : List α) (t
     let chunk := max 1 ((xs.length + targetTasks - 1) / targetTasks)
     let parts := partsOf chunk targetTasks xs
     let run := fun part => (part, Observability.attempt (·.map f) part)
-    (finishParts (·.map f) workers.log2 ((spawnChunks 1 run parts.length parts).flatMap Task.get)).flatten
+    (finishParts (·.map f) (workers.log2 - 1) ((spawnChunks 1 run parts.length parts).flatMap Task.get)).flatten
 
 /-- Evaluate `a ()` on its own task while evaluating `b ()`; semantically `(a (), b ())`.
     `@[noinline]` keeps the compiler from floating `b`'s work past `a`'s join. -/
