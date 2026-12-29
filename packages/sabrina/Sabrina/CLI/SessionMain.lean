@@ -176,7 +176,8 @@ private def answerJson (st : SessionState) (c : ResolvedOFNClosure)
       ⟨.ofText st.tboxText cl, (textProof.and p).imp fun ⟨htxt, h⟩ => ⟨⟨c, hcl, htxt⟩, h⟩⟩
     else ⟨cl, p⟩
   Json.mkObj (said cmd (verdictFields cl' p' ++ answerFields p'.verified
-    (fields ++ realSemanticsField st.swrlProfile c :: dataClosedFields c ++ unreadFields st.unread)))
+    (fields ++ realSemanticsField st.swrlProfile c :: dataClosedFields c ++
+      documentValidityFields c ++ unreadFields st.unread)))
 
 private def unknownJson (cmd reason : String) (fields : List (String × Json) := []) : Json :=
   Json.mkObj (said cmd (declinedFields "UNKNOWN" ++ ("reason", toJson reason) :: fields))

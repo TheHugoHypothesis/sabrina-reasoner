@@ -57,6 +57,7 @@ private structure MapState where
   axioms : List Axiom := []
   swrlVars : List RDFTerm := []
   rules : List SWRL.SWRLRule := []
+  reificationTargets : List RDFTerm := []
 
 private abbrev MapM (α : Type) := StateT MapState (Except String) α
 
@@ -541,8 +542,11 @@ private def passHeaderAndReification : MapM Unit := do
   for (i, t) in act do
     if t.predicate == rdfType && (t.object == .iri owlAxiom || t.object == .iri owlAnnotation) then
       markConsumed i
-      for (j, _) in ← findActiveByS t.subject do
+      for (j, tj) in ← findActiveByS t.subject do
         markConsumed j
+        if tj.predicate == owlAnnotatedSource || tj.predicate == owlAnnotatedTarget then
+          if let .bnode _ := tj.object then
+            modify fun st => { st with reificationTargets := tj.object :: st.reificationTargets }
   -- Ontology headers
   let act2 ← activeIndices
   -- Ontologies named as the object of `owl:priorVersion` and the like are references, not
@@ -1108,6 +1112,21 @@ def buildSubjectIndex (triples : Array RDFTriple) : Std.HashMap RDFTerm (Array N
       | none => some #[i]
   return m
 
+/-- Consume any blank-node subgraphs (e.g. duplicate `rdf:List` or class-expression copies
+    emitted on `owl:Axiom` / `owl:Annotation` reifications for annotated `DisjointUnion`,
+    `ObjectPropertyChain`, `HasKey`, or complex `SubClassOf` axioms) that remain active
+    after all axiom-mapping passes have completed. -/
+private def consumeReificationSubgraphsAux : Nat → List RDFTerm → MapM Unit
+  | 0, _ | _, [] => return ()
+  | fuel + 1, node :: rest => do
+    let outgoing ← findActiveByS node
+    let mut next := rest
+    for (j, tj) in outgoing do
+      markConsumed j
+      if let .bnode _ := tj.object then
+        next := tj.object :: next
+    consumeReificationSubgraphsAux fuel next
+
 /-- Map a parsed `RDFGraph` to a SABRINA `ParsedDocument` per W3C OWL 2 Mapping
     to RDF Graphs (Tables 3–18). When `strictUnconsumed` is `true`, rejects any
     unconsumed or malformed RDF triples. Optional `importedDecls` seeds entity
@@ -1132,6 +1151,8 @@ def mapRDFGraph (docId : String) (g : RDFGraph) (strictUnconsumed : Bool := true
     passCompoundAxioms fuel
     passTBoxRBoxAxioms fuel
     passAssertions fuel
+    let reifRoots := (← get).reificationTargets
+    consumeReificationSubgraphsAux fuel reifRoots
     if strictUnconsumed then
       let leftover ← activeIndices
       if let (_, t) :: _ := leftover then

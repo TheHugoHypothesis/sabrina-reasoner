@@ -200,6 +200,12 @@ def owlAxiom                     : IRI := owlNS ++ "Axiom"
 
 def owlAnnotation                : IRI := owlNS ++ "Annotation"
 
+def owlAnnotatedSource           : IRI := owlNS ++ "annotatedSource"
+
+def owlAnnotatedProperty         : IRI := owlNS ++ "annotatedProperty"
+
+def owlAnnotatedTarget           : IRI := owlNS ++ "annotatedTarget"
+
 def swrlNS                       : IRI := "http://www.w3.org/2003/11/swrl#"
 
 def swrlbNS                      : IRI := "http://www.w3.org/2003/11/swrlb#"

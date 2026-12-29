@@ -100,16 +100,75 @@ def dataClosedFields (closure : FunctionalSyntax.ResolvedOFNClosure) (extra : Li
   else [(dataClosedKey, toJson (SWRL.concreteGroundingExact closure.ontology closure.rules &&
       !extra.any (SWRL.queryDataOpen (SWRL.concreteSourceProps closure.ontology closure.rules))))]
 
+/-- Whether `l` names a built-in OWL 2 datatype outside its lexical space (W3C §5.7). -/
+private def isIllFormedBuiltinLiteral (l : Literal) : Bool :=
+  Datatypes.supportedDatatype l.datatype && (Datatypes.decodeLiteral l).isNone
+
+private def dataRangeIllFormedLiterals : DataRange → List Literal
+  | .datatype _ => []
+  | .complement d => dataRangeIllFormedLiterals d
+  | .intersection a b | .union a b => dataRangeIllFormedLiterals a ++ dataRangeIllFormedLiterals b
+  | .oneOf ls => ls.filter isIllFormedBuiltinLiteral
+  | .restriction _ _ => []
+
+private def classIllFormedLiterals : ClassExpr → List Literal
+  | .complement c | .objectSome _ c | .objectAll _ c | .objectMin _ _ c | .objectMax _ _ c
+  | .objectExact _ _ c => classIllFormedLiterals c
+  | .intersection a b | .union a b => classIllFormedLiterals a ++ classIllFormedLiterals b
+  | .dataSome _ d | .dataAll _ d | .dataMin _ _ d | .dataMax _ _ d | .dataExact _ _ d =>
+    dataRangeIllFormedLiterals d
+  | .dataValue _ l => if isIllFormedBuiltinLiteral l then [l] else []
+  | _ => []
+
+private def axiomIllFormedLiterals : Axiom → List Literal
+  | .subClassOf a b => classIllFormedLiterals a ++ classIllFormedLiterals b
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
+    cs.flatMap classIllFormedLiterals
+  | .objectPropertyDomain _ c | .objectPropertyRange _ c | .dataPropertyDomain _ c
+  | .hasKey c _ _ | .classAssertion c _ => classIllFormedLiterals c
+  | .dataPropertyRange _ d | .datatypeDefinition _ d => dataRangeIllFormedLiterals d
+  | .dataAssertion _ _ l | .negativeDataAssertion _ _ l =>
+    if isIllFormedBuiltinLiteral l then [l] else []
+  | _ => []
+
+private def dargIllFormedLiterals : SWRL.DArg → List Literal
+  | .var _ => []
+  | .lit l => if isIllFormedBuiltinLiteral l then [l] else []
+
+private def atomIllFormedLiterals : SWRL.SWRLAtom → List Literal
+  | .classAtom c _ => classIllFormedLiterals c
+  | .dataRangeAtom d arg => dataRangeIllFormedLiterals d ++ dargIllFormedLiterals arg
+  | .dataPropertyAtom _ _ arg => dargIllFormedLiterals arg
+  | .builtinAtom _ args => args.flatMap dargIllFormedLiterals
+  | _ => []
+
+/-- Built-in OWL 2 literals outside their lexical space in the logical axioms and rules. -/
+def illFormedBuiltinLiterals (closure : FunctionalSyntax.ResolvedOFNClosure) : List Literal :=
+  (closure.ontology.flatMap axiomIllFormedLiterals ++
+    closure.rules.flatMap fun r =>
+      r.body.flatMap atomIllFormedLiterals ++ r.head.flatMap atomIllFormedLiterals).eraseDups
+
+/-- Verification withdrawal fields for RDF triples left unmapped or built-in OWL 2 literals
+    outside their lexical space (W3C §5.7). -/
+def documentValidityFields (closure : FunctionalSyntax.ResolvedOFNClosure) : List (String × Json) :=
+  let unmapped : List (String × Json) := if closure.unmappedTriples == 0 then [] else
+    [("unmapped_triples", toJson closure.unmappedTriples)]
+  let badLits := illFormedBuiltinLiterals closure
+  let illFormed : List (String × Json) := if badLits.isEmpty then [] else
+    [("ill_formed_literals", toJson (badLits.map fun l => s!"\"{l.lexical}\"^^<{l.datatype}>"))]
+  if unmapped.isEmpty && illFormed.isEmpty then []
+  else unmapped ++ illFormed ++ [withdrawn, textWithdrawn]
+
 /-- Apply `profile` to the parsed rules. Returns the closure to reason over and extra
     response fields. -/
 def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.ResolvedOFNClosure)
     (numWorkers : Nat) :
     Except String (FunctionalSyntax.ResolvedOFNClosure × List (String × Json)) := do
-  -- RDF triples the lenient mapping left out: the reasoner sees only part of the document, so
-  -- no answer is claimed verified for the document (`withdrawn` comes after the verdict).
-  let unmapped : List (String × Json) := if closure.unmappedTriples == 0 then [] else
-    [("unmapped_triples", toJson closure.unmappedTriples), withdrawn, textWithdrawn]
-  if closure.rules.isEmpty then return (closure, realSemanticsField profile closure :: unmapped)
+  -- RDF triples the lenient mapping left out, or built-in OWL 2 literals outside their lexical
+  -- space: the reasoner sees a permissive reading, so no answer is claimed verified for the
+  -- document (`withdrawn` comes after the verdict).
+  let validity := documentValidityFields closure
+  if closure.rules.isEmpty then return (closure, realSemanticsField profile closure :: validity)
   let mut closure := closure
   let mut extra : List (String × Json) := []
   if profile == .swrltab && closure.rules.any SWRL.SWRLTab.hasMetaBuiltin then
@@ -122,6 +181,6 @@ def prepareSWRLProfile (profile : SWRLProfile) (closure : FunctionalSyntax.Resol
     closure := { closure with rules := expanded }
   if let some err := closure.rules.findSome? fun r => (ruleBuiltins r).findSome? (builtinRejection profile) then
     throw err
-  return (closure, realSemanticsField profile closure :: extra ++ dataClosedFields closure ++ unmapped)
+  return (closure, realSemanticsField profile closure :: extra ++ dataClosedFields closure ++ validity)
 
 end Sabrina.CLI

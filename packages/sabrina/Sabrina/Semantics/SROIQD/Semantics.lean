@@ -104,7 +104,7 @@ def Concept.oneOfRight : List Individual → Concept
   | a :: rest => .disj (.nom a true) (Concept.oneOfRight rest)
 
 def Concept.oneOf (inds : List Individual) : Concept :=
-  if inds.length ≤ 8 then Concept.oneOfRight inds
+  if inds.length ≤ 128 then Concept.oneOfRight inds
   else Concept.disjBalancedAux inds.length (inds.map fun a => .nom a true)
 
 def Concept.hasValue (role : OrientedRole) (individual : Individual) : Concept :=

@@ -32,6 +32,7 @@ private structure ResState where
   axioms : Array Axiom := #[]
   swrlVars : Std.HashSet RDFTerm := {}
   rules : Array SWRL.SWRLRule := #[]
+  reificationTargets : Array RDFTerm := #[]
 
 private abbrev ResM (α : Type) := StateT ResState (Except String) α
 
@@ -306,11 +307,11 @@ private def rAddDecl (kind : EntityKind) (iri : IRI) : ResM Unit :=
   modify fun st =>
     let { docId, keepAnnotations, triples, consumed, bySubject, declSets, bnodeClassCache,
           bnodeDataRangeCache, bnodeObjPropCache, ontologyHeaderTerm, ontologyIRI, versionIRI,
-          imports, declarations, annotationAxioms, axioms, swrlVars, rules } := st
+          imports, declarations, annotationAxioms, axioms, swrlVars, rules, reificationTargets } := st
     let (declSets, declarations) := declSets.insertDecl kind iri declarations
     { docId, keepAnnotations, triples, consumed, bySubject, declSets, bnodeClassCache,
       bnodeDataRangeCache, bnodeObjPropCache, ontologyHeaderTerm, ontologyIRI, versionIRI,
-      imports, declarations, annotationAxioms, axioms, swrlVars, rules }
+      imports, declarations, annotationAxioms, axioms, swrlVars, rules, reificationTargets }
 
 private def rDecodeSWRLIArg (term : RDFTerm) : ResM SWRL.IArg := do
   let st ← get
@@ -394,6 +395,17 @@ private def rConsumeSWRLAtom (fuel : Nat) (atomNode : RDFTerm) : ResM SWRL.SWRLA
     | _, _ => throw "malformed swrl:BuiltinAtom"
   else throw s!"unrecognized SWRL atom node {repr atomNode}"
 
+private def rConsumeReificationSubgraphsAux : Nat → List RDFTerm → ResM Unit
+  | 0, _ | _, [] => return ()
+  | fuel + 1, node :: rest => do
+    let outgoing ← rFindActiveByS node
+    let mut next := rest
+    for (j, tj) in outgoing do
+      rMarkConsumed j
+      if let .bnode _ := tj.object then
+        next := tj.object :: next
+    rConsumeReificationSubgraphsAux fuel next
+
 private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Except String ResState := do
   let n := st0.triples.size
   let fuel := n + 32
@@ -404,7 +416,11 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
       let t := (← get).triples[i]!
       if t.predicate == rdfType && (t.object == .iri owlAxiom || t.object == .iri owlAnnotation) then
         rMarkConsumed i
-        for (j, _) in ← rFindActiveByS t.subject do rMarkConsumed j
+        for (j, tj) in ← rFindActiveByS t.subject do
+          rMarkConsumed j
+          if tj.predicate == owlAnnotatedSource || tj.predicate == owlAnnotatedTarget then
+            if let .bnode _ := tj.object then
+              modify fun s => { s with reificationTargets := s.reificationTargets.push tj.object }
     for i in [0:n] do
       if ← rIsConsumed i then continue
       let t := (← get).triples[i]!
@@ -756,6 +772,8 @@ private def runResidualMapper (st0 : ResState) (strictUnconsumed : Bool) : Excep
         | _ =>
           let oInd ← match termToIndividual docId t.object with | .ok x => pure x | .error e => throw e
           rAddAxiom (.objectAssertion (.named t.predicate) sInd oInd)
+    let reifRoots := (← get).reificationTargets.toList
+    rConsumeReificationSubgraphsAux fuel reifRoots
     if strictUnconsumed then
       let st ← get
       for i in [0:n] do

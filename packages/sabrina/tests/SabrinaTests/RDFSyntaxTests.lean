@@ -464,4 +464,39 @@ private def xmlBad (body : String) : Bool :=
 #guard xmlBad "<rdf:Description rdf:about=\"http://e/a\"><ex:p rdf:parseType=\"Literal\" rdf:resource=\"http://e/b\"/></rdf:Description>"
 #guard !xmlBad "<rdf:Description rdf:ID=\"x\"/><rdf:Description rdf:about=\"#x\"><ex:p rdf:ID=\"s\" rdf:resource=\"#x\"/></rdf:Description>"
 
+/-! ### 10. `owl:Axiom` reifications with blank-node `rdf:List` targets -/
+
+private def reifiedListTTL : String := "
+@prefix : <http://e/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+:A a owl:Class . :B a owl:Class . :D a owl:Class .
+:r a owl:ObjectProperty . :s a owl:ObjectProperty . :t a owl:ObjectProperty .
+:note a owl:AnnotationProperty .
+:D owl:disjointUnionOf ( :A :B ) .
+[ a owl:Axiom ; owl:annotatedSource :D ; owl:annotatedProperty owl:disjointUnionOf ;
+  owl:annotatedTarget ( :A :B ) ; :note \"union\" ] .
+:t owl:propertyChainAxiom ( :r :s ) .
+[ a owl:Axiom ; owl:annotatedSource :t ; owl:annotatedProperty owl:propertyChainAxiom ;
+  owl:annotatedTarget ( :r :s ) ; :note \"chain\" ] .
+"
+#guard match parseDocumentAuto reifiedListTTL false with
+  | .ok d => d.unmappedTriples == 0
+  | .error _ => false
+#guard match parseDocumentAuto reifiedListTTL true with
+  | .ok d => d.unmappedTriples == 0
+  | .error _ => false
+#guard match StreamingXML.parseDocumentAutoFast reifiedListTTL false with
+  | .ok d => d.unmappedTriples == 0
+  | .error _ => false
+
+-- Non-OWL `rdf:List` triples (e.g. SHACL/manifest lists) still stay unmapped.
+private def nonOwlListTTL : String := "
+@prefix ex: <http://e/> .
+ex:m ex:entries ( ex:a ) .
+"
+#guard match parseDocumentAuto nonOwlListTTL false with
+  | .ok d => d.unmappedTriples == 2
+  | .error _ => false
+
 end SabrinaTests.MilestoneD
