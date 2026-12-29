@@ -6,6 +6,7 @@ import Sabrina.Strategy.Config
 import Sabrina.Observability.Trace
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Procedures.Classification.CoupledClassifier
+import Sabrina.Procedures.Classification.ModularClassifier
 import Sabrina.Calculi.Saturation.Horn
 import Sabrina.Frontend.Preprocess.Locality
 import Sabrina.Strategy.Pipeline.ClosureCheck
@@ -532,7 +533,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       | none =>
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
-            (fun _ => classifyCoupledOrSeed o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
+            (fun _ => classifyCoupledOrModular o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                        ("seeded", .bool r.isSome)])
         else none
@@ -565,7 +566,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       -- answers first: on large ABoxes the per-class tableau is far slower.
       let coupled? := if strategy.useCoupled then
           Observability.timed "pipeline.coupled"
-            (fun _ => classifyCoupledOrSeed o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
+            (fun _ => classifyCoupledOrModular o namedClasses numWorkers strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption)
             (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                        ("seeded", .bool r.isSome)])
         else none

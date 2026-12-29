@@ -602,4 +602,91 @@ theorem classifyCoupledModular_sound {o : Ontology} {namedClasses : List IRI} {n
             exact ⟨hSeedSound, fun _ hh => by cases hh⟩
           · cases hcls
 
+theorem classifyCoupledOrModular_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}
+    {params : CoupledParams} {useBinaryAbsorption : Bool} {useNominalAbsorption : Bool}
+    {s : SatSeedResult}
+    (hcls : classifyCoupledOrModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption = some s) :
+    SatSeedSound o namedClasses s ∧
+    ∀ h, s.pureHierarchy? = some h →
+      (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
+      (h.consistent = true →
+        Satisfiable datatypeMap o ∧
+        (∀ c, c ∈ h.unsatisfiable ↔
+          c ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named c) (.named nothing)]) ∧
+        (∀ a b, (a, b) ∈ h.subsumptions ↔
+          a ∈ namedClasses ∧ b ∈ namedClasses ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
+  unfold classifyCoupledOrModular at hcls
+  cases h1 : classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption with
+  | some s1 =>
+    rw [h1] at hcls
+    injection hcls with hEq; subst hEq
+    exact classifyCoupledOrSeed_sound h1
+  | none =>
+    rw [h1] at hcls
+    simp only [Observability.timed_eq] at hcls
+    exact classifyCoupledModular_sound hcls
+
+private theorem solveModParts_workers_eq (o : Ontology) (idx : LocalityIndex)
+    (namedClasses : List IRI) (namedClassSet : Std.HashSet IRI) (hasThing : Bool)
+    (emptyLen numWorkers : Nat) (params : CoupledParams) (useBinAbs useNomAbs : Bool) :
+    ∀ (fuel : Nat) (pending : List (List IRI)) (acc : ModAcc),
+      solveModParts o idx namedClasses namedClassSet hasThing emptyLen numWorkers params
+        useBinAbs useNomAbs fuel pending acc =
+      solveModParts o idx namedClasses namedClassSet hasThing emptyLen 1 params
+        useBinAbs useNomAbs fuel pending acc := by
+  intro fuel
+  induction fuel with
+  | zero => intro _ _; rfl
+  | succ fuel ih =>
+    intro pending acc
+    cases pending with
+    | nil => rfl
+    | cons batch rest =>
+      unfold solveModParts
+      simp only [Observability.timed_eq]
+      split
+      · exact ih rest acc
+      · split
+        · split <;> exact ih _ acc
+        · rw [classifyCoupled_workers_eq _ _ numWorkers params useBinAbs useNomAbs]
+          cases hc : classifyCoupled _ _ 1 params useBinAbs useNomAbs with
+          | none =>
+            simp only
+            split <;> exact ih _ acc
+          | some h =>
+            simp only
+            split
+            · rfl
+            · exact ih rest _
+
+theorem classifyCoupledModular_workers_eq (o : Ontology) (namedClasses : List IRI)
+    (numWorkers : Nat) (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupledModular o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
+  unfold classifyCoupledModular
+  dsimp only
+  split
+  · rfl
+  · split
+    · split
+      · rw [classifyCoupled_workers_eq _ _ numWorkers params useBinaryAbsorption useNominalAbsorption]
+      · rfl
+    · rw [solveModParts_workers_eq]
+      split
+      · rfl
+      · split
+        · simp only [buildHierarchy]
+        · rfl
+
+theorem classifyCoupledOrModular_workers_eq (o : Ontology) (namedClasses : List IRI)
+    (numWorkers : Nat) (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) :
+    classifyCoupledOrModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
+      classifyCoupledOrModular o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
+  unfold classifyCoupledOrModular
+  simp only [Observability.timed_eq]
+  rw [classifyCoupledOrSeed_workers_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption,
+      classifyCoupledModular_workers_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption]
+
 end Sabrina.OWL2.Classifiers

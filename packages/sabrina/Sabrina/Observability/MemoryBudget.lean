@@ -34,6 +34,9 @@ initialize memoryShortRef : IO.Ref Bool ← IO.mkRef false
 /-- The answer is being written, so the watching thread must not write another. -/
 initialize answeringRef : IO.Ref Bool ← IO.mkRef false
 
+/-- The memory that the process holds, in bytes. The runtime has this function for every system. -/
+@[extern "_ZN4lean15get_current_rssEv"] private opaque residentBytes : BaseIO USize
+
 /-- Whether the search of this thread gives up now: every one that runs alone when the budget is full, and of those
 that run side by side the one that sees the request first. One that gave up goes on giving up until its attempt ends. -/
 private def givesBack (level : Nat) : BaseIO Bool := do
@@ -51,8 +54,14 @@ private def givesBack (level : Nat) : BaseIO Bool := do
       let other := m.fold (init := false) fun acc t gave => acc || (t != tid && !gave)
       if other then (true, m.insert tid true) else (false, m)
   | none =>
-    if level ≥ 3 then memoryShortRef.set true
-    return level ≥ 3
+    if level ≥ 3 then
+      -- Re-check live RSS so a new stage doesn't abort on a stale level 3 after memory was freed.
+      let budget ← memoryBudgetRef.get
+      if budget > 0 && (← residentBytes).toNat * 10 < budget * 9 then
+        return false
+      memoryShortRef.set true
+      return true
+    return false
 
 -- As with `abandoned`, the result does not depend on `step`, and the compiler would ask only once. The level is
 -- shared by all threads, so only some steps look at it.
@@ -104,9 +113,6 @@ def attempt {α β : Type} (f : α → β) (x : α) : Option β := some (f x)
 @[simp] theorem attempt_eq {α β : Type} (f : α → β) (x : α) : attempt f x = some (f x) := rfl
 
 /-! ## The watching thread -/
-
-/-- The memory that the process holds, in bytes. The runtime has this function for every system. -/
-@[extern "_ZN4lean15get_current_rssEv"] private opaque residentBytes : BaseIO USize
 
 @[extern "lean_uv_get_total_memory"] private opaque totalMemory : IO UInt64
 @[extern "lean_uv_get_free_memory"] private opaque freeMemory : IO UInt64

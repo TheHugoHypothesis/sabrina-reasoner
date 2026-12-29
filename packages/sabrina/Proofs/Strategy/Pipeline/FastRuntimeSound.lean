@@ -1,6 +1,7 @@
 import Sabrina.Strategy.Pipeline.FallbackSound
 import Sabrina.Strategy.Pipeline.Reference
 import Sabrina.Procedures.Classification.CoupledClassifier
+import Sabrina.Procedures.Classification.ModularClassifier
 import Sabrina.Procedures.Classification.ExactClassifier
 import Sabrina.Procedures.Classification.SaturationClassifier
 import Sabrina.Semantics.OWL2.RealHierarchy
@@ -10,6 +11,7 @@ import Sabrina.Procedures.Classification.Taxonomy
 import Proofs.Strategy.Pipeline.FallbackSound
 import Proofs.Strategy.Pipeline.RealSemantics
 import Proofs.Calculi.Saturation.ELNormalizeSound
+import Proofs.Procedures.Classification.ModularClassifier
 import Proofs.Procedures.Classification.Taxonomy
 
 /-! # The fast classification pipeline is sound and complete
@@ -145,7 +147,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
         exact ELABox.classifyELWithSimpleABox_sound_complete (dm := realDatatypeMap) hElABox
       · cases hElABox
     have hcSound : ∀ (cp : SatGraph.Coupled.CoupledParams) s,
-        (if strategy.useCoupled then classifyCoupledOrSeed o NC w cp strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) = some s →
+        (if strategy.useCoupled then classifyCoupledOrModular o NC w cp strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) = some s →
         SatSeedSound o NC s ∧
         ∀ h, s.pureHierarchy? = some h →
           (h.consistent = false → ¬ Satisfiable datatypeMap o) ∧
@@ -157,7 +159,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
               a ∈ NC ∧ b ∈ NC ∧ Entails datatypeMap o [.subClassOf (.named a) (.named b)])) := by
       intro cp s hs
       split at hs
-      · exact classifyCoupledOrSeed_sound hs
+      · exact classifyCoupledOrModular_sound hs
       · cases hs
     split at h
     · split at h
@@ -190,7 +192,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
             cases h
             obtain ⟨s, hs, hp⟩ := Option.bind_eq_some_iff.mp hc
             exact HierarchyCorrect.toRealAgree hA ((hcSound _ s hs).2 _ hp)
-          · have hsat : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
+          · have hsat : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrModular o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
                 | some seed => some seed
                 | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
                 SatSeedSound o NC s ∧
@@ -215,7 +217,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
               cases h
               obtain ⟨s, hs, hps⟩ := Option.bind_eq_some_iff.mp hp
               exact HierarchyCorrect.toRealAgree hA ((hsat s hs).2 _ hps)
-            · have hval : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrSeed o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
+            · have hval : ∀ s, (match (if strategy.useCoupled then classifyCoupledOrModular o NC w strategy.coupled strategy.useBinaryAbsorption strategy.useNominalAbsorption else none) with
                   | some seed => some seed
                   | none => if strategy.useSaturation then analyzeSaturation o NC else none) = some s →
                   SatSeedValid o NC s := fun s hs => satSeedValid_of_sound (hsat s hs).1

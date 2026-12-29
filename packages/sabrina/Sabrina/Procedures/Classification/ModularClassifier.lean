@@ -185,4 +185,17 @@ def classifyCoupledModular (o : Ontology) (namedClasses : List IRI) (numWorkers 
           }
         else none
 
+/-- Try global coupled saturation, and if it gives up (e.g. out of memory), saturate in parts
+    via ⊥-locality modules (`classifyCoupledModular`). -/
+def classifyCoupledOrModular (o : Ontology) (namedClasses : List IRI) (numWorkers : Nat := 8)
+    (params : CoupledParams := {}) (useBinaryAbsorption : Bool := false)
+    (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
+  match classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption with
+  | some s => some s
+  | none =>
+    Observability.timed "pipeline.coupled_modular"
+      (fun _ => classifyCoupledModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption)
+      (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                 ("seeded", .bool r.isSome)])
+
 end Sabrina.OWL2.Classifiers

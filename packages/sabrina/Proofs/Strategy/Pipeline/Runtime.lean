@@ -5,6 +5,7 @@ import Proofs.Strategy.Pipeline.CompactEL
 import Proofs.Strategy.Pipeline.ELCoreModular
 import Proofs.Procedures.Classification.SaturationClassifier
 import Proofs.Procedures.Classification.CoupledClassifier
+import Proofs.Procedures.Classification.ModularClassifier
 import Proofs.Calculi.Saturation.Horn.Normalize
 import Proofs.Calculi.Saturation.Horn.Saturate
 import Proofs.Calculi.Saturation.Horn.Canonical.Model
@@ -44,7 +45,7 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime, pipelineFallback,
     Observability.timed_eq,
     Bool.and_eq_true, beq_iff_eq, h, hT, false_and, and_false, ↓reduceIte,
-    classifyCoupledOrSeed_workers_eq,
+    classifyCoupledOrModular_workers_eq,
     HornCB.classifyHornCB_workers_eq,
     classifyTableauFallback_workers_eq]
 
