@@ -66,8 +66,6 @@ An answer with `lean_verified: true` is proved for the ontology as SABRINA read 
 | Rules that keep generating values, such as `p(x, v) → p(x, v + 1)` | The search stops and the answer is `UNKNOWN` | Undecidable in general. Wider decidable fragments than the bounded successor |
 | Products, dates and string functions of unknown values | Left undecided beyond linear arithmetic and the order of numbers and strings | More theories in `DataTheory.lean` |
 | The rule profiles `swrltab` and `bounded-successor` | Sound, but `core_complete: false` in `--materialize` | Run `swrltab` through the proved pipeline, and prove the axiom kinds that `boundedTransfers` leaves out |
-| `--explain` over a datatype that lost its definition | `UNSUPPORTED` when values must be counted, or beyond six such datatypes | A decision procedure for data constraints over undefined datatypes |
-| `--explain` over a restriction OWL 2 does not allow | The list shows SABRINA's own name for it (`urn:sabrina:unknown-restriction:…`) | Print the axiom as it stands in the document |
 | `--materialize` when a check stays undecided | `assertions_complete: false` or `core_complete: false` | Follows from the gaps above |
 | Running time | Measured by the growth tests, not proved | Bounds for the Kernel checkers first: they are small and run on every answer |
 
