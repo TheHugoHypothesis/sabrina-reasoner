@@ -211,6 +211,7 @@ private structure Loaded where
   closure : ResolvedOFNClosure
   nSQWRL : Nat
   unread : Unread
+  originals : Originals
   profileFields : List (String × Json)
 
 private def loadDoc (strict : Bool) (parsed : Except String ResolvedOFNClosure) (prof : SWRLProfile) (w : Nat)
@@ -220,10 +221,11 @@ private def loadDoc (strict : Bool) (parsed : Except String ResolvedOFNClosure) 
       (("reason", toJson s!"parse/import error: {err}") :: context))
   | .ok closure =>
     let (closure, n) := dropSQWRLQueries closure
-    let (closure, unread) := Observability.timed "read_restrictions" (fun _ => readDocument strict closure)
-      (fun r => [("unread", .nat r.2.length)])
+    let (closure, unread, originals) := Observability.timed "read_restrictions"
+      (fun _ => readDocumentWithOriginals strict closure)
+      (fun r => [("unread", .nat r.2.1.length)])
     match prepareSWRLProfile prof closure w with
-    | .ok (closure, fields) => .ok ⟨closure, n, unread, fields⟩
+    | .ok (closure, fields) => .ok ⟨closure, n, unread, originals, fields⟩
     | .error err => .error (declineSQWRL n "UNSUPPORTED" (("reason", toJson err) :: context))
 
 private def Loaded.answer (d : Loaded) (cl : Claim) (p : Proved cl.Holds)
@@ -1121,14 +1123,14 @@ def runExplainDocument (id docText : String) (queryText? : Option String)
   match q? with
   | none =>
     let context := ("kind", toJson "inconsistency") :: context
-    match explainInconsistencyDoc c maxJusts 8 {} swrlProfile with
+    match explainInconsistencyDoc c maxJusts 8 {} swrlProfile d.originals with
     | .answered s _ => return (0, d.answer (.explainInconsistency c s.answer.1) s.answer.2
         (("kind", toJson "inconsistency") :: ("inconsistent", toJson s.answer.1.holds) :: shown s))
     | .unknown reason => return (2, d.decline "UNKNOWN" (("reason", toJson reason) :: context))
     | .unsupported reason => return (2, d.decline "UNSUPPORTED" (("reason", toJson reason) :: context))
   | some q =>
     let context := ("kind", toJson "entailment") :: context
-    match explainEntailmentDoc c q maxJusts 8 {} swrlProfile with
+    match explainEntailmentDoc c q maxJusts 8 {} swrlProfile d.originals with
     | .answered s _ => return (0, d.answer (.explainEntailment c q s.answer.1) s.answer.2
         (("kind", toJson "entailment") :: ("entailed", toJson s.answer.1.holds) :: shown s))
     | .unknown reason => return (2, d.decline "UNKNOWN" (("reason", toJson reason) :: context))

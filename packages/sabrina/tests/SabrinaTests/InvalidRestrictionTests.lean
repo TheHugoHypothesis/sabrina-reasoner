@@ -72,4 +72,40 @@ private def session (axs : List String) (cmds : List (List (String × String))) 
     [("cmd", "query"), ("ofn", "SubClassOf(:A :Small)")]] ==
   [("ENTAILED", some false, 1), ("ENTAILED", some true, 0), ("ENTAILED", some false, 1)]
 
+private def hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
+
+private def explainJusts (axs : List String) (q? : Option String) : String × Option Bool × String :=
+  let j := (OFNQuery.runExplainDocument "o" (doc axs) q? [] false (some 5)).2
+  let (v, lv, _) := shown j
+  let js := (j.getObjVal? "justifications").toOption.map Json.compress |>.getD ""
+  (v, lv, js)
+
+-- `--explain` prints the original restriction axiom rather than `urn:sabrina:unknown-restriction:`
+#guard
+  let (v, lv, js) := explainJusts (small badBound) (some "SubClassOf(:A :Small)")
+  v == "EXPLAINED" && lv == some false &&
+    !hasSubstr js "urn:sabrina:unknown-restriction:" &&
+    hasSubstr js "DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#float>"
+
+#guard
+  let (v, lv, js) := explainJusts (gene ++ ["DataPropertyAssertion(:code :a \"5\"^^xsd:integer)"]) none
+  v == "EXPLAINED" && lv == some false &&
+    !hasSubstr js "urn:sabrina:unknown-restriction:" &&
+    hasSubstr js "DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#string>"
+
+-- Session `explain` also prints original axioms for both TBox and asserted invalid restrictions
+#guard
+  let line := fun (fields : List (String × String)) => (Json.mkObj (fields.map fun (k, v) => (k, toJson v))).compress
+  let rs := SessionMain.replies [
+    line [("cmd", "load_tbox"), ("ofn", doc (small badBound))],
+    line [("cmd", "assert"), ("id", "f1"), ("ofn", s!"ClassAssertion(DataSomeValuesFrom(:size {badBound}) :a)")],
+    line [("cmd", "explain"), ("ofn", "ClassAssertion(:Small :a)")]]
+  match rs.getLast? with
+  | some j =>
+    let js := (j.getObjVal? "justifications").toOption.map Json.compress |>.getD ""
+    (j.getObjValAs? String "verdict").toOption == some "EXPLAINED" &&
+      !hasSubstr js "urn:sabrina:unknown-restriction:" &&
+      hasSubstr js "DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#float>"
+  | none => false
+
 end SabrinaTests.InvalidRestrictionTests

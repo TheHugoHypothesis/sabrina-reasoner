@@ -78,6 +78,8 @@ private structure SessionState where
   strategy : Strategy := {}
   /-- What was read as an unknown datatype, in the document, the assertions and the current question. -/
   unread : Unread := []
+  /-- Original axioms and rules before rewriting invalid datatype restrictions, for `explain`. -/
+  originals : Originals := {}
   /-- Emptied when the active document changes and rebuilt by the next request, so a batch of
       asserts and retracts costs nothing here. -/
   prepared : Option (Prepared baseOnt) := none
@@ -234,7 +236,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
           closure.annotationAxioms closure.ontology closure.rules)
         (fun r => [("ok", .bool r.isNone)]) then
       return fail err
-  let (closure, unread) := readDocument strict closure
+  let (closure, unread, originals) := readDocumentWithOriginals strict closure
   let prefixes := closure.prefixes
   let ont := closure.ontology
   if !closure.rules.isEmpty then
@@ -295,6 +297,7 @@ private def handleLoadTBox (obj : Std.TreeMap.Raw String Json compare) : Session
     workers := workers
     strategy := strategy
     unread := unread
+    originals := originals
   }
   let res := Json.mkObj [
     ("ok", toJson true),
@@ -316,14 +319,17 @@ private def handleAssert (st : SessionState) (obj : Std.TreeMap.Raw String Json 
   let ax ← match parseQueryAxiom st.prefixes ofnText with
     | .ok a => pure a
     | .error err => return (st, Json.mkObj [("ok", toJson false), ("error", toJson s!"OFN assertion parse error: {err}")])
-  let (ax, bad) := readAxiom st.strict ax
+  let origAx := ax
+  let (ax, bad) := readAxiom st.strict origAx
   let tag := st.nextTag
   let name := match obj.get? "id" with | some (.str s) => s | _ => s!"a{tag}"
   -- If an assertion with the same name already exists, reject to keep provenance unique
   if st.aboxByName.any (fun (n, _, _) => n == name) then
     return (st, Json.mkObj [("ok", toJson false), ("error", toJson s!"assertion id '{name}' already exists; retract it first")])
   let aboxByName := (name, tag, ax) :: st.aboxByName
-  let mut st' := { st with nextTag := tag + 1, aboxByName, unread := st.unread ++ bad }
+  let mut st' := { st with
+    nextTag := tag + 1, aboxByName, unread := st.unread ++ bad,
+    originals := st.originals.addAxiom ax origAx }
   let mut deltaDerived : Nat := 0
   let mut consistentOpt : Option Bool := none
   match st'.elState, elFact? st' ax with
@@ -711,12 +717,12 @@ private def handleExplain (st : SessionState) (obj : Std.TreeMap.Raw String Json
     ("justifications", s.justifications), ("justifications_complete", toJson s.complete)] ++
     (if s.bounded then [("rule_reduction", toJson "bounded-successor")] else [])
   let resp := match q? with
-    | none => match explainInconsistencyDoc c maxJ st.workers st.strategy st.swrlProfile with
+    | none => match explainInconsistencyDoc c maxJ st.workers st.strategy st.swrlProfile st.originals with
       | .answered s engine => answerJson st c cmd (.explainInconsistency c s.answer.1) s.answer.2
           (("kind", toJson "inconsistency") :: ("inconsistent", toJson s.answer.1.holds) :: shown s engine)
       | .unknown reason => unknownJson cmd reason
       | .unsupported reason => errorJson cmd reason
-    | some (q, text) => match explainEntailmentDoc c q maxJ st.workers st.strategy st.swrlProfile with
+    | some (q, text) => match explainEntailmentDoc c q maxJ st.workers st.strategy st.swrlProfile st.originals with
       | .answered s engine => answerJson st c cmd (.explainEntailment c q s.answer.1) s.answer.2
           (("kind", toJson "entailment") :: ("query", toJson text) ::
             ("entailed", toJson s.answer.1.holds) :: shown s engine)

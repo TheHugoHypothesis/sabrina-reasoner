@@ -1,5 +1,6 @@
 import Sabrina.CLI.Routes
 import Sabrina.CLI.Response
+import Sabrina.CLI.Reading
 import Sabrina.Frontend.IO.FunctionalSyntax
 import Proofs.CLI.Routes
 import Proofs.Services.Explain.Justification
@@ -140,21 +141,26 @@ def realizeDoc (c : ResolvedOFNClosure) (w : Nat) (strategy : Strategy) (prof : 
 /-! ## Justifications -/
 
 def renderJustificationWithRules (prov : List (Axiom × SWRL.SWRLRule))
-    (guardCls? : Option IRI) (J : Ontology) : List String :=
+    (guardCls? : Option IRI) (J : Ontology) (orig : Originals := {}) : List String :=
   (J.filterMap fun ax =>
     if let some g := guardCls? then
       if SWRL.axiomHasClass g ax then
-        (prov.lookup ax).map renderSWRLRule
+        (prov.lookup ax).map (fun r => renderSWRLRule (orig.ruleOf r))
       else
-        some (match prov.lookup ax with | some r => renderSWRLRule r | none => renderAxiom ax)
+        some (match prov.lookup ax with
+          | some r => renderSWRLRule (orig.ruleOf r)
+          | none => renderAxiom (orig.axiomOf ax))
     else
-      some (match prov.lookup ax with | some r => renderSWRLRule r | none => renderAxiom ax)).eraseDups
+      some (match prov.lookup ax with
+        | some r => renderSWRLRule (orig.ruleOf r)
+        | none => renderAxiom (orig.axiomOf ax))).eraseDups
 
 /-- Justifications made of source axioms and rules. -/
-def encodeSourceJustifications (justs : List (List Justification.Source)) : Json :=
+def encodeSourceJustifications (justs : List (List Justification.Source))
+    (orig : Originals := {}) : Json :=
   toJson (justs.map fun J => toJson (J.map fun
-    | .ax a => renderAxiom a
-    | .rule r => renderSWRLRule r))
+    | .ax a => renderAxiom (orig.axiomOf a)
+    | .rule r => renderSWRLRule (orig.ruleOf r)))
 
 /-- One justification over the original axioms and rules: start from `seed` (or everything when
     the seed does not suffice) and delete each element whose removal keeps `holds`. Every
@@ -185,35 +191,37 @@ structure Shown (A : Type) where
   complete : Bool
   bounded : Bool := false
 
-private def shownSources {A : Type} (a : A) (r : Justification.Explained Justification.Source) :
-    Shown A :=
-  ⟨a, r.minimal.length, encodeSourceJustifications r.minimal,
+private def shownSources {A : Type} (orig : Originals) (a : A)
+    (r : Justification.Explained Justification.Source) : Shown A :=
+  ⟨a, r.minimal.length, encodeSourceJustifications r.minimal orig,
             r.complete, false⟩
 
-private def shrunk (c : ResolvedOFNClosure) (justs : List Ontology)
+private def shrunk (orig : Originals) (c : ResolvedOFNClosure) (justs : List Ontology)
     (holds : ResolvedOFNClosure → Except String Bool) : Except String Json :=
   let seed := (justs.head?.getD []).filter fun ax => c.ontology.contains ax
   (shrinkJustification c seed holds).map fun (axs, rs) =>
-    toJson [toJson (axs.map renderAxiom ++ rs.map renderSWRLRule)]
+    toJson [toJson (axs.map (fun a => renderAxiom (orig.axiomOf a)) ++
+      rs.map (fun r => renderSWRLRule (orig.ruleOf r)))]
 
-private def loweredJustifications (prov : List (Axiom × SWRL.SWRLRule)) (guard? : Option IRI)
-    (justs : List Ontology) : Json :=
-  toJson (justs.map fun J => toJson (renderJustificationWithRules prov guard? J))
+private def loweredJustifications (orig : Originals) (prov : List (Axiom × SWRL.SWRLRule))
+    (guard? : Option IRI) (justs : List Ontology) : Json :=
+  toJson (justs.map fun J => toJson (renderJustificationWithRules prov guard? J orig))
 
 /-- Why the document is inconsistent. With rules the search runs over the axioms and the source
     rules; where it is undecided, over the lowered rule instances, unverified. -/
 def explainInconsistencyDoc (c : ResolvedOFNClosure) (limit : Option Nat) (w : Nat)
-    (strategy : Strategy) (prof : SWRLProfile) : Outcome (Shown (InconsistencyExplained c)) :=
+    (strategy : Strategy) (prof : SWRLProfile) (orig : Originals := {}) :
+    Outcome (Shown (InconsistencyExplained c)) :=
   if hr : c.rules.isEmpty = true then
     match explainInconsistencyFree c (isEmpty_nil hr) limit w with
-    | some a => .answered (shownSources a a.1) "axioms"
+    | some a => .answered (shownSources orig a a.1) "axioms"
     | none => .unsupported "ontology outside exact justification fragment"
   else
   match Materialize.lowerForServices c.ontology c.declarations c.rules (prof == .boundedSuccessor) with
   | .error err => .unsupported err
   | .ok (ont, prov, guard?, bounded) =>
   match explainInconsistencyRules c limit w with
-  | some a => .answered (shownSources a a.1) "source-rules"
+  | some a => .answered (shownSources orig a a.1) "source-rules"
   | none =>
   let unproved : Bool → InconsistencyExplained c := fun b => ⟨⟨b, [], !b⟩, .no⟩
   match Justification.explainInconsistencyRuntime ont limit with
@@ -221,19 +229,19 @@ def explainInconsistencyDoc (c : ResolvedOFNClosure) (limit : Option Nat) (w : N
   | some res =>
     if res.holds then
       let justs := if !bounded then
-          .ok (res.minimal.length, loweredJustifications prov guard? res.minimal)
-        else (shrunk c res.minimal fun c' => (SWRL.classifyWithRules c'.ontology c'.declarations
+          .ok (res.minimal.length, loweredJustifications orig prov guard? res.minimal)
+        else (shrunk orig c res.minimal fun c' => (SWRL.classifyWithRules c'.ontology c'.declarations
           c'.rules w false strategy prof (some [])).map fun (h, _) => !h.consistent).map (1, ·)
       match justs with
       | .ok (n, j) => .answered ⟨unproved true, n, j,
             false, bounded⟩ "lowered-rules"
       | .error err => .unsupported err
     else match consUnasserted c prof with
-      | some ⟨true, p⟩ => .answered (shownSources ⟨⟨false, [], true⟩, p.imp fun h =>
+      | some ⟨true, p⟩ => .answered (shownSources orig ⟨⟨false, [], true⟩, p.imp fun h =>
           explain_consistent (h.mp rfl)⟩ ⟨false, [], true⟩) "swrl-data-cegar"
       | some ⟨false, _⟩ =>
         -- The lowering found no inconsistency, but the exact check does: shrink against it.
-        match shrunk c [c.ontology] fun c' =>
+        match shrunk orig c [c.ontology] fun c' =>
             match SWRL.decideOpenRules? c'.ontology (ruleInds c') c'.rules with
             | .ok (r, _) => .ok (r == some false)
             | .error e => .error e with
@@ -246,10 +254,11 @@ def explainInconsistencyDoc (c : ResolvedOFNClosure) (limit : Option Nat) (w : N
 
 /-- Why the document entails `q`. -/
 def explainEntailmentDoc (c : ResolvedOFNClosure) (q : Axiom) (limit : Option Nat) (w : Nat)
-    (strategy : Strategy) (prof : SWRLProfile) : Outcome (Shown (EntailmentExplained c q)) :=
+    (strategy : Strategy) (prof : SWRLProfile) (orig : Originals := {}) :
+    Outcome (Shown (EntailmentExplained c q)) :=
   if hr : c.rules.isEmpty = true then
     match explainEntailmentFree c (isEmpty_nil hr) q limit w with
-    | some a => .answered (shownSources a a.1) "axioms"
+    | some a => .answered (shownSources orig a a.1) "axioms"
     | none => .unsupported "query/ontology outside exact justification fragment"
   else
   match Materialize.lowerForServices c.ontology c.declarations c.rules (prof == .boundedSuccessor)
@@ -257,7 +266,7 @@ def explainEntailmentDoc (c : ResolvedOFNClosure) (q : Axiom) (limit : Option Na
   | .error err => .unsupported err
   | .ok (ont, prov, guard?, bounded) =>
   match explainEntailmentRules c q limit w with
-  | some a => .answered (shownSources a a.1) "source-rules"
+  | some a => .answered (shownSources orig a a.1) "source-rules"
   | none =>
   match Justification.explainEntailmentRuntime ont q limit with
   | none => .unsupported "query/ontology outside exact justification fragment"
@@ -273,8 +282,8 @@ def explainEntailmentDoc (c : ResolvedOFNClosure) (q : Axiom) (limit : Option Na
             true, bounded⟩ "lowered-rules"
     | .ok true =>
       let justs := if !bounded then
-          .ok (res.minimal.length, loweredJustifications prov guard? res.minimal)
-        else (shrunk c res.minimal entailsQ).map (1, ·)
+          .ok (res.minimal.length, loweredJustifications orig prov guard? res.minimal)
+        else (shrunk orig c res.minimal entailsQ).map (1, ·)
       match justs with
       | .ok (n, j) => .answered ⟨⟨⟨true, [], false⟩, .no⟩, n, j,
             false, bounded⟩ "lowered-rules"
