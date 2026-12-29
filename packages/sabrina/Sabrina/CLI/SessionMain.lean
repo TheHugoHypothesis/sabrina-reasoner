@@ -811,7 +811,7 @@ def run (args : List String) : IO UInt32 := do
     if line.isEmpty then continue
     let (st', resp, more) := respond st line
     st := st'
-    say (if (resp.getObjValAs? String "verdict").toOption == some "UNKNOWN" then 2 else 0) resp
+    say (if isUnknown resp then 2 else 0) resp
     if !more then break
   return 0
 

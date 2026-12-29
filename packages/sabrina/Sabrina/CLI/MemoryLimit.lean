@@ -1,5 +1,6 @@
 import Sabrina.CLI.Response
 import Sabrina.Observability.MemoryBudget
+import Sabrina.Observability.Trace
 
 /-! The memory budget of a program: what it prints when the budget is not enough, and its answers beside the thread
 that watches the budget (`Observability.watchMemory`). -/
@@ -11,14 +12,18 @@ open Sabrina.Observability
 
 /-- Start to watch the budget. When it is used up in spite of everything, the process answers so and ends. -/
 def watch (budget? : Option Nat) : IO Unit :=
-  watchMemory budget? fun budget => do
+  watchMemory budget? (onFull := fun budget => do
     let stdout ← IO.getStdout
     stdout.putStrLn (decline "UNKNOWN" [
       ("reason", toJson s!"needs more than {showGB budget} of memory (--memory sets the budget)"),
       ("memory_budget_bytes", toJson budget)]).compress
     stdout.flush
     -- `exit` ends the process only on the main thread.
-    IO.Process.forceExit 2
+    IO.Process.forceExit 2) (onLevel := fun level used budget => do
+      if ← isEnabled then
+        IO.eprintln (renderEvent "memory.level" [
+          ("level", .nat level), ("used_mb", .nat (used / 1000000)),
+          ("budget_mb", .nat (budget / 1000000))]))
 
 /-- `answer`, and if it is no verdict (`code` 2) and a search gave up for lack of memory, a field that says so. -/
 def note (code : UInt32) (answer : Json) : IO Json := do

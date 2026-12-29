@@ -39,4 +39,8 @@ def decline (reason : String) (fields : List (String × Json)) : Json :=
   Json.mkObj (("format", toJson "sabrina-result-v1") :: declinedFields reason ++
     fields.filter fun (k, _) => k != "verdict" && k != "lean_verified")
 
+/-- Whether `resp` is an `UNKNOWN` response. -/
+def isUnknown (resp : Json) : Bool :=
+  (resp.getObjValAs? String "verdict").toOption == some "UNKNOWN"
+
 end Sabrina.CLI

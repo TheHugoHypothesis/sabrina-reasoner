@@ -1,5 +1,4 @@
 import Std.Data.HashMap
-import Sabrina.Observability.Trace
 
 /-!
 # Memory budget (layer 0)
@@ -151,27 +150,27 @@ def freeRoom : IO Nat := do
     | some group => min machine group
     | none => machine
 
-private partial def watchLoop (budget : Nat) (onFull : Nat → IO Unit) (last : Nat) : IO Unit := do
+private partial def watchLoop (budget : Nat) (onFull : Nat → IO Unit)
+    (onLevel : Nat → Nat → Nat → IO Unit) (last : Nat) : IO Unit := do
   let used := (← residentBytes).toNat
   let level := if used * 10 ≥ budget * 9 then 3 else if used * 4 ≥ budget * 3 then 2 else if used * 2 ≥ budget then 1 else 0
   if level != last then
     memoryLevelRef.set level
     if level ≥ 2 then memoryPressedRef.set true
-    if ← isEnabled then
-      IO.eprintln (renderEvent "memory.level" [("level", .nat level), ("used_mb", .nat (used / 1000000)),
-        ("budget_mb", .nat (budget / 1000000))])
+    onLevel level used budget
   if level ≥ 2 then giveBackRef.set true
   -- Nested: `(← …)` in a condition runs whatever stands before it.
   if used ≥ budget then
     if !(← answeringRef.modifyGet fun a => (a, true)) then
       onFull budget
   IO.sleep (if level == 0 then 20 else 5)
-  watchLoop budget onFull level
+  watchLoop budget onFull onLevel level
 
 /-- Keep the memory of the process below `budget?` bytes, or nearly all that is free now if it is `none`; `some 0` is no
 budget. If that fails, `onFull budget` says so and ends the process. The thread never ends, so the process has to end
 with `IO.Process.exit`. -/
-def watchMemory (budget? : Option Nat) (onFull : Nat → IO Unit) : IO Unit := do
+def watchMemory (budget? : Option Nat) (onFull : Nat → IO Unit)
+    (onLevel : Nat → Nat → Nat → IO Unit := fun _ _ _ => pure ()) : IO Unit := do
   let budget ← match budget? with
     | some b => pure b
     | none => return ← watchIf ((← freeRoom) * 95 / 100)
@@ -180,7 +179,7 @@ where
   watchIf (budget : Nat) : IO Unit := do
     if budget == 0 then return
     memoryBudgetRef.set budget
-    let _ ← IO.asTask (watchLoop budget onFull 0) .dedicated
+    let _ ← IO.asTask (watchLoop budget onFull onLevel 0) .dedicated
 
 /-- The process begins to write its answer. It waits forever if the watching thread is ending the process already. -/
 def beginAnswer : IO Unit := do
