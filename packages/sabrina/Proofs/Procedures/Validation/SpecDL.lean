@@ -1216,21 +1216,63 @@ private theorem Concept.dual_countedRoles :
       | succ k => exact hr
   | .max _ _ c => fun r hr => hr
 
+private abbrev PureNomConcept (c : Concept) : Prop :=
+  c.coreClasses = true ∧
+  c.dataLiteralsOf = [] ∧
+  c.dataRangesOf = [] ∧
+  c.countedRoles = []
+
+private theorem pureNomConcept_disj {a b : Concept} (ha : PureNomConcept a) (hb : PureNomConcept b) :
+    PureNomConcept (.disj a b) := by
+  simp [PureNomConcept, Concept.coreClasses, Concept.dataLiteralsOf,
+    Concept.dataRangesOf, Concept.countedRoles, ha.1, ha.2.1, ha.2.2.1, ha.2.2.2,
+    hb.1, hb.2.1, hb.2.2.1, hb.2.2.2]
+
+private theorem disjPairs_pureNom :
+    ∀ cs : List Concept, (∀ c ∈ cs, PureNomConcept c) →
+      ∀ c ∈ Concept.disjPairs cs, PureNomConcept c
+  | [], _, _, h => nomatch h
+  | [a], hcs, c, hc => hcs c (by simpa [Concept.disjPairs] using hc)
+  | a :: b :: rest, hcs, c, hc => by
+    simp only [Concept.disjPairs, List.mem_cons] at hc
+    rcases hc with rfl | hrest
+    · exact pureNomConcept_disj (hcs a (by simp)) (hcs b (by simp))
+    · exact disjPairs_pureNom rest (fun x hx => hcs x (by simp [hx])) c hrest
+
+private theorem foldl_disj_pureNom :
+    ∀ (cs : List Concept) (acc : Concept),
+      PureNomConcept acc → (∀ c ∈ cs, PureNomConcept c) →
+      PureNomConcept (cs.foldl .disj acc)
+  | [], _, hacc, _ => hacc
+  | c :: rest, acc, hacc, hcs =>
+    foldl_disj_pureNom rest (.disj acc c)
+      (pureNomConcept_disj hacc (hcs c (by simp)))
+      (fun x hx => hcs x (by simp [hx]))
+
+private theorem disjBalancedAux_pureNom :
+    ∀ (fuel : Nat) (cs : List Concept),
+      (∀ c ∈ cs, PureNomConcept c) → PureNomConcept (Concept.disjBalancedAux fuel cs)
+  | _, [], _ => by
+    simp [PureNomConcept, Concept.disjBalancedAux, Concept.coreClasses,
+      Concept.dataLiteralsOf, Concept.dataRangesOf, Concept.countedRoles]
+  | _, [c], hcs => by simpa [Concept.disjBalancedAux] using hcs c (by simp)
+  | 0, c :: c2 :: rest, hcs => by
+    simp only [Concept.disjBalancedAux]
+    exact foldl_disj_pureNom (c2 :: rest) c (hcs c (by simp)) (fun x hx => hcs x (by simp [hx]))
+  | fuel + 1, c :: c2 :: rest, hcs => by
+    simp only [Concept.disjBalancedAux]
+    exact disjBalancedAux_pureNom fuel (Concept.disjPairs (c :: c2 :: rest))
+      (disjPairs_pureNom (c :: c2 :: rest) hcs)
+
 private theorem Concept.oneOf_ok (inds : List Individual) :
     (Concept.oneOf inds).coreClasses = true ∧
     (Concept.oneOf inds).dataLiteralsOf = [] ∧
     (Concept.oneOf inds).dataRangesOf = [] ∧
-    (Concept.oneOf inds).countedRoles = [] := by
-  induction inds with
-  | nil => simp [Concept.oneOf, Concept.coreClasses, Concept.dataLiteralsOf,
+    (Concept.oneOf inds).countedRoles = [] :=
+  disjBalancedAux_pureNom inds.length (inds.map fun a => .nom a true) fun c hc => by
+    obtain ⟨a, _, rfl⟩ := List.mem_map.mp hc
+    simp [PureNomConcept, Concept.coreClasses, Concept.dataLiteralsOf,
       Concept.dataRangesOf, Concept.countedRoles]
-  | cons a rest ih =>
-    cases rest with
-    | nil => simp [Concept.oneOf, Concept.coreClasses, Concept.dataLiteralsOf,
-        Concept.dataRangesOf, Concept.countedRoles]
-    | cons b tl =>
-      simp [Concept.oneOf, Concept.coreClasses, Concept.dataLiteralsOf,
-        Concept.dataRangesOf, Concept.countedRoles, ih]
 
 private def ConceptOK (o : Ontology) (c : Concept) : Prop :=
   c.coreClasses = true ∧

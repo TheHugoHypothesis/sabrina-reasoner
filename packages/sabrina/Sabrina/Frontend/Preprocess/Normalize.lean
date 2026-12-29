@@ -87,19 +87,49 @@ def normClassExpr : ClassExpr → Concept
   | .dataMax n dp d => .dataMax n dp (lowerSmallRanges d).1
   | .dataExact n dp d => .dataExact n dp (lowerSmallRanges d).1
 
+private theorem disjPairs_holds_iff (i : Interpretation dm) (x : i.Object) :
+    ∀ cs : List Concept,
+      (∃ c ∈ Concept.disjPairs cs, SROIQD.holds i x c) ↔ (∃ c ∈ cs, SROIQD.holds i x c)
+  | [] => Iff.rfl
+  | [_] => Iff.rfl
+  | a :: b :: rest => by
+    have ih := disjPairs_holds_iff i x rest
+    simp only [Concept.disjPairs, List.mem_cons, exists_eq_or_imp, SROIQD.holds]
+    rw [ih, or_assoc]
+
+private theorem foldl_disj_holds_iff (i : Interpretation dm) (x : i.Object) :
+    ∀ (cs : List Concept) (acc : Concept),
+      SROIQD.holds i x (cs.foldl .disj acc) ↔
+        SROIQD.holds i x acc ∨ ∃ c ∈ cs, SROIQD.holds i x c
+  | [], acc => by simp
+  | c :: rest, acc => by
+    rw [List.foldl_cons, foldl_disj_holds_iff i x rest (.disj acc c)]
+    simp only [SROIQD.holds, List.mem_cons, exists_eq_or_imp, or_assoc]
+
+private theorem disjBalancedAux_holds_iff (i : Interpretation dm) (x : i.Object) :
+    ∀ (fuel : Nat) (cs : List Concept),
+      SROIQD.holds i x (Concept.disjBalancedAux fuel cs) ↔ (∃ c ∈ cs, SROIQD.holds i x c)
+  | _, [] => by simp [Concept.disjBalancedAux, SROIQD.holds]
+  | _, [c] => by simp [Concept.disjBalancedAux]
+  | 0, c :: c2 :: rest => by
+    simp only [Concept.disjBalancedAux]
+    rw [foldl_disj_holds_iff]
+    simp only [List.mem_cons, exists_eq_or_imp]
+  | fuel + 1, c :: c2 :: rest => by
+    simp only [Concept.disjBalancedAux]
+    exact (disjBalancedAux_holds_iff i x fuel (Concept.disjPairs (c :: c2 :: rest))).trans
+      (disjPairs_holds_iff i x (c :: c2 :: rest))
+
 private theorem oneOf_holds_iff (i : Interpretation dm) (x : i.Object)
     (inds : List Individual) :
     (∃ a ∈ inds, i.individuals a = x) ↔ SROIQD.holds i x (Concept.oneOf inds) := by
-  induction inds with
-  | nil => simp [Concept.oneOf, SROIQD.holds]
-  | cons ind tail ih =>
-    cases tail with
-    | nil =>
-      simp only [Concept.oneOf, SROIQD.holds, List.mem_singleton, exists_eq_left]
-      exact eq_comm
-    | cons ind2 tail2 =>
-      simp only [Concept.oneOf, SROIQD.holds, List.mem_cons, exists_eq_or_imp] at ih ⊢
-      exact or_congr eq_comm ih
+  rw [Concept.oneOf, disjBalancedAux_holds_iff]
+  constructor
+  · rintro ⟨a, ha, hax⟩
+    exact ⟨.nom a true, List.mem_map.mpr ⟨a, ha, rfl⟩, hax.symm⟩
+  · rintro ⟨c, hc, hholds⟩
+    obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hc
+    exact ⟨a, ha, hholds.symm⟩
 
 section Lowering
 

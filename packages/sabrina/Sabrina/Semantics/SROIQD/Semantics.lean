@@ -85,10 +85,20 @@ def Concept.decEqFast : DecidableEq Concept := fun a b =>
 
 abbrev Concept.atom (name : IRI) : Concept := .lit name true
 
-def Concept.oneOf : List Individual → Concept
-  | [] => .bottom
-  | [a] => .nom a true
-  | a :: rest => .disj (.nom a true) (Concept.oneOf rest)
+/-- Combine adjacent concepts into binary disjunctions (one bottom-up level). -/
+def Concept.disjPairs : List Concept → List Concept
+  | a :: b :: rest => .disj a b :: Concept.disjPairs rest
+  | other => other
+
+/-- Build a balanced binary disjunction tree over `cs` (height `⌈log₂ cs.length⌉`). -/
+def Concept.disjBalancedAux : Nat → List Concept → Concept
+  | _, [] => .bottom
+  | _, [c] => c
+  | 0, c :: cs => cs.foldl .disj c
+  | fuel + 1, cs => Concept.disjBalancedAux fuel (Concept.disjPairs cs)
+
+def Concept.oneOf (inds : List Individual) : Concept :=
+  Concept.disjBalancedAux inds.length (inds.map fun a => .nom a true)
 
 def Concept.hasValue (role : OrientedRole) (individual : Individual) : Concept :=
   .some role (.nom individual true)
