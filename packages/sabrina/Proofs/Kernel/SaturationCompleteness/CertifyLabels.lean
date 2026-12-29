@@ -610,18 +610,25 @@ theorem certNominals_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
     (∀ v, ActiveNode st crit v → hasPosNom c st v →
       ∀ j ∈ st.labels.getD v {}, ∀ m s d,
         c.table.nodes.getD j .top = .max m s d →
-        ∀ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList →
+        ∀ ρ u, ActiveNode st crit u →
+          (ρ, u) ∈ (st.inn.getD v #[]).toList →
           s ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList →
-          hasPosNom c st u ∧
-          (∃ j0 ∈ st.labels.getD v {}, ∃ a0, c.table.nodes.getD j0 .top = .atom (.nom a0 true) ∧
-            st.nodeOf[j0]? = some v) ∧
-          (∀ jn ∈ st.labels.getD v {}, ∀ a r, c.table.nodes.getD jn .top = .atom (.nom a true) →
-            st.nodeOf[jn]? = some r → v ≤ r) ∧
-          ∃ e' ∈ (st.out.getD v #[]).toList,
-            s ∈ (c.index.superRoles.getD e'.role #[]).toList ∧
-            (e'.target = u ∨
-              ∃ jn ∈ st.labels.getD u {}, ∃ a, c.table.nodes.getD jn .top = .atom (.nom a true) ∧
-                jn ∈ st.labels.getD e'.target {})) ∧
+          (∃ nd ∈ st.labels.getD u {}, c.concept nd = (c.concept d).dual) ∨
+          (hasPosNom c st u ∧
+            ∃ r, ActiveNode st crit r ∧
+              (∃ j0 ∈ st.labels.getD v {}, ∃ a0, c.table.nodes.getD j0 .top = .atom (.nom a0 true) ∧
+                st.nodeOf[j0]? = some r) ∧
+              (∀ jn ∈ st.labels.getD v {}, ∀ a r', c.table.nodes.getD jn .top = .atom (.nom a true) →
+                st.nodeOf[jn]? = some r' → r ≤ r') ∧
+              ((s ∈ st.loops.getD r {} ∧
+                  (u = r ∨
+                    ∃ jn ∈ st.labels.getD u {}, ∃ a, c.table.nodes.getD jn .top = .atom (.nom a true) ∧
+                      jn ∈ st.labels.getD r {})) ∨
+                ∃ e' ∈ (st.out.getD r #[]).toList,
+                  s ∈ (c.index.superRoles.getD e'.role #[]).toList ∧
+                  (e'.target = u ∨
+                    ∃ jn ∈ st.labels.getD u {}, ∃ a, c.table.nodes.getD jn .top = .atom (.nom a true) ∧
+                      jn ∈ st.labels.getD e'.target {})))) ∧
     (∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
       c.table.nodes.getD j .top = .atom (.nom a false) →
       ∃ jpos r, c.table.lookup (.nom a true) = some jpos ∧ st.nodeOf[jpos]? = some r ∧ ActiveNode st crit r) ∧
@@ -650,53 +657,94 @@ theorem certNominals_sound (c : CoreTBox p) {st : State} {crit : Array Bool}
       · obtain ⟨hvr, hrv⟩ := Bool.and_eq_true_iff.mp hsub
         exact ⟨fun hk => Std.HashSet.contains_iff_mem.mp (array_all_sound hvr k ((hll v hv k).mpr hk)),
                fun hk => Std.HashSet.contains_iff_mem.mp (array_all_sound hrv k ((hll r hrAct k).mpr hk))⟩
-  · intro v hv hnom j hj m s d hnd ρ u hin hs
+  · intro v hv hnom j hj m s d hnd ρ u huAct hin hs
     have h1 := array_all_sound (hvOk v hv).1 j ((hll v hv j).mpr hj)
     have hnomB := (hasPosNomArr_iff c (hll v hv)).mpr hnom
     rw [hnd] at h1
     simp only [hnomB, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
     have h2 := array_all_sound h1 (ρ, u) hin
+    have huActB : isActive st crit u = true := isActive_iff.mpr huAct
     have hc := Array.contains_iff_mem.mpr (Array.mem_def.mpr hs)
-    rw [hc] at h2; simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true] at h2
-    obtain ⟨⟨⟨⟨hselfAny, hselfAll⟩, huActB⟩, huNomB⟩, houtAny⟩ := h2
-    have huAct := isActive_iff.mp huActB
-    refine ⟨(hasPosNomArr_iff c (hll u huAct)).mp huNomB, ?_, ?_, ?_⟩
-    · obtain ⟨i, hi, h0Ok⟩ := Array.any_eq_true.mp hselfAny
-      let j0 := (st.labelList.getD v #[])[i]
-      have hj0 : j0 ∈ st.labels.getD v {} := (hll v hv j0).mp (Array.getElem_mem_toList hi)
-      cases hnd0 : c.table.nodes.getD j0 .top with
-      | atom c0 =>
-        rw [hnd0] at h0Ok
-        cases c0 with
-        | nom a0 pol =>
-          cases pol with
-          | true => exact ⟨j0, hj0, a0, hnd0, beq_iff_eq.mp h0Ok⟩
-          | false => cases h0Ok
-        | _ => cases h0Ok
-      | _ => rw [hnd0] at h0Ok; cases h0Ok
-    · intro jn hjn a r hndN hnoN
-      have h3 := array_all_sound hselfAll jn ((hll v hv jn).mpr hjn)
-      rw [hndN, hnoN] at h3
-      exact decide_eq_true_eq.mp h3
-    · obtain ⟨i, hi, he'Ok⟩ := Array.any_eq_true.mp houtAny
-      obtain ⟨hs', ht'⟩ := Bool.and_eq_true_iff.mp he'Ok
-      refine ⟨(st.out.getD v #[])[i], Array.getElem_mem_toList hi,
-        Array.mem_toList_iff.mpr (Array.contains_iff_mem.mp hs'), ?_⟩
-      rcases Bool.or_eq_true_iff.mp ht' with heq | hany
-      · exact .inl (beq_iff_eq.mp heq)
-      · obtain ⟨k, hk, hknOk⟩ := Array.any_eq_true.mp hany
-        let jn := (st.labelList.getD u #[])[k]
-        have hjnU : jn ∈ st.labels.getD u {} := (hll u huAct jn).mp (Array.getElem_mem_toList hk)
-        cases hndN : c.table.nodes.getD jn .top with
-        | atom c0 =>
-          rw [hndN] at hknOk
-          cases c0 with
-          | nom a pol =>
-            cases pol with
-            | true => exact .inr ⟨jn, hjnU, a, hndN, Std.HashSet.contains_iff_mem.mp hknOk⟩
-            | false => cases hknOk
-          | _ => cases hknOk
-        | _ => rw [hndN] at hknOk; cases hknOk
+    rw [huActB, hc] at h2
+    simp only [Bool.not_true, Bool.false_or] at h2
+    rcases Bool.or_eq_true_iff.mp h2 with hdualOk | hnomCase
+    · cases hlk : c.table.lookup (c.concept d).dual with
+      | none => rw [hlk] at hdualOk; cases hdualOk
+      | some nd =>
+        rw [hlk] at hdualOk
+        exact .inl ⟨nd, Std.HashSet.contains_iff_mem.mp hdualOk,
+          c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+    · obtain ⟨huNomB, hcanonCase⟩ := Bool.and_eq_true_iff.mp hnomCase
+      generalize hrDef : (st.labelList.getD v #[]).foldl (fun acc jn =>
+        match c.table.nodes.getD jn .top with
+        | .atom (.nom _ true) =>
+          match st.nodeOf[jn]? with
+          | some r => some (match acc with | none => r | some b => min b r)
+          | none => acc
+        | _ => acc) none = rCanon? at hcanonCase
+      cases rCanon? with
+      | none => cases hcanonCase
+      | some r =>
+        dsimp only at hcanonCase
+        obtain ⟨hcanonOk, hloopOrEdge⟩ := Bool.and_eq_true_iff.mp hcanonCase
+        obtain ⟨hactAny, hselfAll⟩ := Bool.and_eq_true_iff.mp hcanonOk
+        obtain ⟨hrActB, hselfAny⟩ := Bool.and_eq_true_iff.mp hactAny
+        have hrAct := isActive_iff.mp hrActB
+        refine .inr ⟨(hasPosNomArr_iff c (hll u huAct)).mp huNomB, r, hrAct, ?_, ?_, ?_⟩
+        · obtain ⟨i, hi, h0Ok⟩ := Array.any_eq_true.mp hselfAny
+          let j0 := (st.labelList.getD v #[])[i]
+          have hj0 : j0 ∈ st.labels.getD v {} := (hll v hv j0).mp (Array.getElem_mem_toList hi)
+          cases hnd0 : c.table.nodes.getD j0 .top with
+          | atom c0 =>
+            rw [hnd0] at h0Ok
+            cases c0 with
+            | nom a0 pol =>
+              cases pol with
+              | true => exact ⟨j0, hj0, a0, hnd0, beq_iff_eq.mp h0Ok⟩
+              | false => cases h0Ok
+            | _ => cases h0Ok
+          | _ => rw [hnd0] at h0Ok; cases h0Ok
+        · intro jn hjn a r' hndN hnoN
+          have h3 := array_all_sound hselfAll jn ((hll v hv jn).mpr hjn)
+          rw [hndN, hnoN] at h3
+          exact decide_eq_true_eq.mp h3
+        · rcases Bool.or_eq_true_iff.mp hloopOrEdge with hloopCase | houtAny
+          · obtain ⟨hsLoopB, huMatch⟩ := Bool.and_eq_true_iff.mp hloopCase
+            refine .inl ⟨Std.HashSet.contains_iff_mem.mp hsLoopB, ?_⟩
+            rcases Bool.or_eq_true_iff.mp huMatch with heq | hany
+            · exact .inl (beq_iff_eq.mp heq)
+            · obtain ⟨k, hk, hknOk⟩ := Array.any_eq_true.mp hany
+              let jn := (st.labelList.getD u #[])[k]
+              have hjnU : jn ∈ st.labels.getD u {} := (hll u huAct jn).mp (Array.getElem_mem_toList hk)
+              cases hndN : c.table.nodes.getD jn .top with
+              | atom c0 =>
+                rw [hndN] at hknOk
+                cases c0 with
+                | nom a pol =>
+                  cases pol with
+                  | true => exact .inr ⟨jn, hjnU, a, hndN, Std.HashSet.contains_iff_mem.mp hknOk⟩
+                  | false => cases hknOk
+                | _ => cases hknOk
+              | _ => rw [hndN] at hknOk; cases hknOk
+          · obtain ⟨i, hi, he'Ok⟩ := Array.any_eq_true.mp houtAny
+            obtain ⟨hs', ht'⟩ := Bool.and_eq_true_iff.mp he'Ok
+            refine .inr ⟨(st.out.getD r #[])[i], Array.getElem_mem_toList hi,
+              Array.mem_toList_iff.mpr (Array.contains_iff_mem.mp hs'), ?_⟩
+            rcases Bool.or_eq_true_iff.mp ht' with heq | hany
+            · exact .inl (beq_iff_eq.mp heq)
+            · obtain ⟨k, hk, hknOk⟩ := Array.any_eq_true.mp hany
+              let jn := (st.labelList.getD u #[])[k]
+              have hjnU : jn ∈ st.labels.getD u {} := (hll u huAct jn).mp (Array.getElem_mem_toList hk)
+              cases hndN : c.table.nodes.getD jn .top with
+              | atom c0 =>
+                rw [hndN] at hknOk
+                cases c0 with
+                | nom a pol =>
+                  cases pol with
+                  | true => exact .inr ⟨jn, hjnU, a, hndN, Std.HashSet.contains_iff_mem.mp hknOk⟩
+                  | false => cases hknOk
+                | _ => cases hknOk
+              | _ => rw [hndN] at hknOk; cases hknOk
   · intro v hv j hj a hnd
     have h1 := array_all_sound (hvOk v hv).1 j ((hll v hv j).mpr hj)
     rw [hnd] at h1; dsimp only at h1

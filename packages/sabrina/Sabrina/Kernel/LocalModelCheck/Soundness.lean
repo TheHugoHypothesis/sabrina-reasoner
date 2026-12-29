@@ -2632,49 +2632,68 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
       · rw [hlab_lt v hvlt] at hj
         have hnomSt := (hasPosNom_graft_lt c hcl.labelsSize hvlt).mp hnom
         have hinnSt := hcl.nomCoLe v hvSt hnomSt j hj cnt s d hnd
-        intro ρ w hin hsup
+        intro ρ w hwAct hin hsup
         simp only [graftState] at hin
         rw [mem_graftInn_lt hvlt] at hin
         rcases hin with hin0 | ⟨u₀, hu₀, e, he, hres, hpair⟩
-        · obtain ⟨hwNom, ⟨j0, hj0, a0, hnd0, hno0⟩, hminC, e', he', hsup', htgt'⟩ := hinnSt ρ w hin0 hsup
-          have hwlt : w < n := by
-            rcases htgt' with heq | ⟨jn, hjnW, _, _, _⟩
-            · exact heq ▸ (hcl.outWf v hvSt e' he').1
-            · exact Nat.lt_of_not_le fun hge => by
-                have hnotlt : st.labels.size ≤ w := by rw [hcl.labelsSize]; exact hge
-                rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none hnotlt] at hjnW
-                simp at hjnW
-          have he'lt : e'.target < n := (hcl.outWf v hvSt e' he').1
-          have hvNotOv : overrideLookup g.nomOverrides v = none := by
-            cases hov : overrideLookup g.nomOverrides v with
-            | none => rfl
-            | some _ => simp [isDeactivated, isOverridden, hov] at hvNotDeact
-          refine ⟨(hasPosNom_graft_lt c hcl.labelsSize hwlt).mpr hwNom,
-            ⟨j0, (hlab_lt v hvlt).symm ▸ hj0, a0, hnd0, by
-              simp only [graftState, graftNodeOf_getElem?, hno0, Option.map_some, hvNotOv]⟩,
-            ?_, e', by rw [hout_lt v hvlt]; exact he', hsup', ?_⟩
-          · intro jn hjn a r' hndN hnoN
-            rw [hlab_lt v hvlt] at hjn
-            simp only [graftState, graftNodeOf_getElem?] at hnoN
-            cases hno0 : st.nodeOf[jn]? with
-            | none => rw [hno0] at hnoN; simp at hnoN
-            | some r0 =>
-              rw [hno0] at hnoN
-              have hle := hminC jn hjn a r0 hndN hno0
-              cases hov : overrideLookup g.nomOverrides r0 with
-              | none =>
-                rw [Option.map_some, hov] at hnoN
-                have hrEq : r0 = r' := Option.some.inj hnoN
-                omega
-              | some uOv =>
-                rw [Option.map_some, hov] at hnoN
-                have hrEq : n + uOv = r' := Option.some.inj hnoN
-                omega
-          · rcases htgt' with heq | ⟨jn, hjnW, an, hndJn, hjnT⟩
-            · exact .inl heq
-            · exact .inr ⟨jn, (hlab_lt w hwlt).symm ▸ hjnW, an, hndJn, (hlab_lt e'.target he'lt).symm ▸ hjnT⟩
+        · have hwlt : w < n := ((hstNodeV v hvSt).2.2.1 (ρ, w) hin0).1
+          have hwSt : ActiveNode st crit w := by
+            rcases (hact_iff w).mp hwAct with ⟨_, h, _⟩ | ⟨hge, _⟩
+            · exact h
+            · omega
+          rcases hinnSt ρ w hwSt hin0 hsup with
+            ⟨nd, hndW, hndEq⟩ | ⟨hwNom, r, hrAct, ⟨j0, hj0, a0, hnd0, hno0⟩, hminC, hloopOrOut⟩
+          · exact .inl ⟨nd, (hlab_lt w hwlt).symm ▸ hndW, hndEq⟩
+          · have hrNotOv : overrideLookup g.nomOverrides r = none := by
+              cases hov : overrideLookup g.nomOverrides r with
+              | none => rfl
+              | some u =>
+                exfalso
+                obtain ⟨_, _, husers, _⟩ := hovEntry r u hov
+                by_cases heq : r = v
+                · subst heq
+                  have : isDeactivated g r = true := by simp [isDeactivated, isOverridden, hov]
+                  rw [this] at hvNotDeact; cases hvNotDeact
+                · have href := (hstOvInfo v hvSt).1 j0 ((hcl.labelListIff v hvSt j0).mpr hj0) a0 r hnd0 hno0 heq
+                  have := husers v href
+                  rw [this] at hvNotDeact; cases hvNotDeact
+            have hrActG : ActiveNode (graftState st g) (graftCrit crit g) r :=
+              (hact_iff r).mpr (.inl ⟨hrAct.1, hrAct, hnotDeact_of_nomNode hno0 hnd0 hrNotOv⟩)
+            refine .inr ⟨(hasPosNom_graft_lt c hcl.labelsSize hwlt).mpr hwNom, r, hrActG,
+              ⟨j0, (hlab_lt v hvlt).symm ▸ hj0, a0, hnd0, by
+                simp only [graftState, graftNodeOf_getElem?, hno0, Option.map_some, hrNotOv]⟩,
+              ?_, ?_⟩
+            · intro jn hjn a r' hndN hnoN
+              rw [hlab_lt v hvlt] at hjn
+              simp only [graftState, graftNodeOf_getElem?] at hnoN
+              cases hno0' : st.nodeOf[jn]? with
+              | none => rw [hno0'] at hnoN; simp at hnoN
+              | some r0 =>
+                rw [hno0'] at hnoN
+                have hle := hminC jn hjn a r0 hndN hno0'
+                cases hov : overrideLookup g.nomOverrides r0 with
+                | none =>
+                  rw [Option.map_some, hov] at hnoN
+                  have hrEq : r0 = r' := Option.some.inj hnoN
+                  omega
+                | some uOv =>
+                  rw [Option.map_some, hov] at hnoN
+                  have hrEq : n + uOv = r' := Option.some.inj hnoN
+                  have hrlt : r < n := hrAct.1
+                  omega
+            · rcases hloopOrOut with ⟨hsLoop, huEqOrNom⟩ | ⟨e', he', hsup', htgt'⟩
+              · refine .inl ⟨by rw [hlo_lt r hrAct.1]; exact hsLoop, ?_⟩
+                rcases huEqOrNom with heq | ⟨jn, hjnW, an, hndJn, hjnR⟩
+                · exact .inl heq
+                · exact .inr ⟨jn, (hlab_lt w hwlt).symm ▸ hjnW, an, hndJn, (hlab_lt r hrAct.1).symm ▸ hjnR⟩
+              · have he'lt : e'.target < n := (hcl.outWf r hrAct e' he').1
+                refine .inr ⟨e', by rw [hout_lt r hrAct.1]; exact he', hsup', ?_⟩
+                rcases htgt' with heq | ⟨jn, hjnW, an, hndJn, hjnT⟩
+                · exact .inl heq
+                · exact .inr ⟨jn, (hlab_lt w hwlt).symm ▸ hjnW, an, hndJn, (hlab_lt e'.target he'lt).symm ▸ hjnT⟩
         · have hpair1 : ρ = e.role := (Prod.mk.inj hpair).1
-          subst hpair1
+          have hpair2 : w = n + u₀ := (Prod.mk.inj hpair).2
+          subst hpair1; subst hpair2
           have htg : e.target = .satNode v := by
             cases hte : e.target with
             | localNode u' => rw [hte] at hres; simp only [resolveTarget] at hres; omega
@@ -2688,7 +2707,14 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           have hmx := array_all_sound hgr.1.1 j ((hcl.labelListIff v hvSt j).mpr hj)
           rw [hnd] at hmx; dsimp only at hmx
           rw [(hstHasNom_iff v hvSt).mpr hnomSt, Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup)] at hmx
-          cases hmx
+          simp only [Bool.not_true, Bool.false_or] at hmx
+          rw [hdualEq d (node_max_filler_lt c (hcl.labelInBounds v hvSt j hj) hnd)] at hmx
+          cases hlk : c.table.lookup (c.concept d).dual with
+          | none => rw [hlk] at hmx; cases hmx
+          | some nd =>
+            rw [hlk] at hmx
+            exact .inl ⟨nd, (hlab_ge u₀ hu₀).symm ▸ Std.HashSet.contains_iff_mem.mp hmx,
+              c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
       · obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
         rw [hlab_ge u hu] at hj
         have h1 := array_all_sound (hnodeU u hu).1.1.2 j ((hlocSync u hu).1 j |>.mpr hj)
@@ -2698,7 +2724,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         have hnomB : hasPosNomList c (g.labelList.getD u #[]) = true :=
           (hasPosNomList_iff c (hlocSync u hu).1).mpr ((hasPosNom_graft_ge c hcl.labelsSize hglabS hu).mp hnom)
         rw [hnomB, Bool.not_true, Bool.false_or] at hnc
-        intro ρ w hin hsup
+        intro ρ w hwAct hin hsup
         simp only [graftState] at hin
         rw [mem_graftInn_ge hu] at hin
         obtain ⟨u₀, hu₀, e, he, hres, hpair⟩ := hin
@@ -2714,47 +2740,55 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
             subst this; exact htb.2
         have hi := array_all_sound hnc (e.role, u₀) hmemI
         rw [Array.contains_iff_mem.mpr (Array.mem_def.mpr hsup), Bool.not_true, Bool.false_or] at hi
-        -- An edge from another individual that `u` points back at.
         have hpair2 : w = n + u₀ := (Prod.mk.inj hpair).2
         subst hpair2
-        simp only [pointsBack, Bool.and_eq_true] at hi
-        obtain ⟨⟨⟨hwNom, hback⟩, hown⟩, hfirst⟩ := hi
-        obtain ⟨e', he', hs'⟩ := Array.any_eq_true'.mp hback
-        obtain ⟨hs1, hs2⟩ := Bool.and_eq_true_iff.mp hs'
-        obtain ⟨j0, hj0, hown0⟩ := Array.any_eq_true'.mp hown
-        refine ⟨(hasPosNom_graft_ge c hcl.labelsSize hglabS hu₀).mpr ((hasPosNomList_iff c (hlocSync u₀ hu₀).1).mp hwNom),
-          ?_, ?_, toWitnessEdge n e', ?_, Array.mem_def.mp (Array.contains_iff_mem.mp hs1), .inl ?_⟩
-        · have hj0L := (hlocSync u hu).1 j0 |>.mp (Array.mem_def.mp hj0)
-          split at hown0
-          · rename_i a0 hnd0
-            refine ⟨j0, (hlab_ge u hu).symm ▸ hj0L, a0, hnd0, ?_⟩
-            cases hno : st.nodeOf[j0]? with
-            | none => rw [hno] at hown0; simp at hown0
+        rcases Bool.or_eq_true_iff.mp hi with hdualOk | hpb
+        · rw [hdualEq d (node_max_filler_lt c ((hlocSync u hu).2.1 j hj) hnd)] at hdualOk
+          cases hlk : c.table.lookup (c.concept d).dual with
+          | none => rw [hlk] at hdualOk; cases hdualOk
+          | some nd =>
+            rw [hlk] at hdualOk
+            exact .inl ⟨nd, (hlab_ge u₀ hu₀).symm ▸ Std.HashSet.contains_iff_mem.mp hdualOk,
+              c.concept_eq_of_getElem? (Table.lookup_spec hlk)⟩
+        · -- An edge from another individual that `u` points back at.
+          simp only [pointsBack, Bool.and_eq_true] at hpb
+          obtain ⟨⟨⟨hwNom, hback⟩, hown⟩, hfirst⟩ := hpb
+          obtain ⟨e', he', hs'⟩ := Array.any_eq_true'.mp hback
+          obtain ⟨hs1, hs2⟩ := Bool.and_eq_true_iff.mp hs'
+          obtain ⟨j0, hj0, hown0⟩ := Array.any_eq_true'.mp hown
+          refine .inr ⟨(hasPosNom_graft_ge c hcl.labelsSize hglabS hu₀).mpr ((hasPosNomList_iff c (hlocSync u₀ hu₀).1).mp hwNom),
+            n + u, hv, ?_, ?_, .inr ⟨toWitnessEdge n e', ?_, Array.mem_def.mp (Array.contains_iff_mem.mp hs1), .inl ?_⟩⟩
+          · have hj0L := (hlocSync u hu).1 j0 |>.mp (Array.mem_def.mp hj0)
+            split at hown0
+            · rename_i a0 hnd0
+              refine ⟨j0, (hlab_ge u hu).symm ▸ hj0L, a0, hnd0, ?_⟩
+              cases hno : st.nodeOf[j0]? with
+              | none => rw [hno] at hown0; simp at hown0
+              | some r0 =>
+                rw [hno] at hown0
+                have hov : overrideLookup g.nomOverrides r0 = some u := by simpa using hown0
+                simp only [graftState, graftNodeOf_getElem?, hno, Option.map_some, hov]; rfl
+            · simp at hown0
+          · intro jn hjn a r' hndN hnoN
+            rw [hlab_ge u hu] at hjn
+            have hle := array_all_sound hfirst jn ((hlocSync u hu).1 jn |>.mpr hjn)
+            rw [hndN] at hle
+            simp only [graftState, graftNodeOf_getElem?] at hnoN
+            cases hno : st.nodeOf[jn]? with
+            | none => rw [hno] at hnoN; simp at hnoN
             | some r0 =>
-              rw [hno] at hown0
-              have hov : overrideLookup g.nomOverrides r0 = some u := by simpa using hown0
-              simp only [graftState, graftNodeOf_getElem?, hno, Option.map_some, hov]; rfl
-          · simp at hown0
-        · intro jn hjn a r' hndN hnoN
-          rw [hlab_ge u hu] at hjn
-          have hle := array_all_sound hfirst jn ((hlocSync u hu).1 jn |>.mpr hjn)
-          rw [hndN] at hle
-          simp only [graftState, graftNodeOf_getElem?] at hnoN
-          cases hno : st.nodeOf[jn]? with
-          | none => rw [hno] at hnoN; simp at hnoN
-          | some r0 =>
-            rw [hno] at hnoN hle
-            cases hov : overrideLookup g.nomOverrides r0 with
-            | none => simp [hov] at hle
-            | some uOv =>
-              rw [Option.map_some, hov] at hnoN
-              have hrEq : n + uOv = r' := Option.some.inj hnoN
-              have hle' : u ≤ uOv := by simpa [hov] using hle
-              omega
-        · rw [hout_ge u hu, Array.toList_map, List.mem_map]
-          exact ⟨e', Array.mem_def.mp he', rfl⟩
-        · have ht : e'.target = .localNode u₀ := by simpa using hs2
-          simp only [toWitnessEdge, ht, resolveTarget]
+              rw [hno] at hnoN hle
+              cases hov : overrideLookup g.nomOverrides r0 with
+              | none => simp [hov] at hle
+              | some uOv =>
+                rw [Option.map_some, hov] at hnoN
+                have hrEq : n + uOv = r' := Option.some.inj hnoN
+                have hle' : u ≤ uOv := by simpa [hov] using hle
+                omega
+          · rw [hout_ge u hu, Array.toList_map, List.mem_map]
+            exact ⟨e', Array.mem_def.mp he', rfl⟩
+          · have ht : e'.target = .localNode u₀ := by simpa using hs2
+            simp only [toWitnessEdge, ht, resolveTarget]
     nomNegHasNode := by
       intro v hv j hj a hnd
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩

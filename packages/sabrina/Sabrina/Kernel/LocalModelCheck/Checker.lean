@@ -739,7 +739,8 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             -- `allClosedInn` + `nomCoLe` on `v` for the new incoming edge `(e.role, n + u)`
             (st.labelList.getD v #[]).all (fun j => match t.nodes.getD j .top with
               | .all ρ' g' => !invSups.contains ρ' || lab.contains g'
-              | .max _ s _ => !ctx.stHasNom.getD v false || !invSups.contains s
+              | .max _ s d => !ctx.stHasNom.getD v false || !invSups.contains s ||
+                match ctx.dualOf.getD d none with | some nd => lab.contains nd | none => false
               | _ => true) &&
             -- `tboxExist` (non-affected `inn` disjunct) on `v`
             invSups.all (fun r =>
@@ -853,6 +854,9 @@ def checkLocalModel (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : 
             edges.all (fun e => !(ix.superRoles.getD e.role #[]).contains s || localDecidedAt ctx (localTargetLabels st g e.target) d) &&
             (localMergeCandidates ix st g u s d != cnt || (locTight.getD u #[]).contains (s, d)) &&
             (!uHasNom || inc.all (fun p => !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||
+              (match ctx.dualOf.getD d none with
+               | some nd => (g.labels.getD p.2 {}).contains nd
+               | none => false) ||
               pointsBack c ix st g u s p.2))
           | .atom (.self r true) =>
             match t.lookupRole r with | some ρ => loops.contains ρ | none => true

@@ -182,6 +182,19 @@ private def reportGraft {p : SROIQD.Problem} (core : CoreTBox p) (res : Result) 
       ("label", toJson j), ("why", toJson w)]
     let noms := fun (x : Nat) => (st1.labelList.getD x #[]).filter fun k =>
       match core.table.nodes.getD k .top with | .atom (.nom _ true) => true | _ => false
+    let nomCanonOf := fun (x : Nat) => (noms x).map fun k => (k, st1.nodeOf[k]?)
+    line "node_noms" [("node", toJson v), ("noms_nodeOf", toJson (nomCanonOf v |>.map fun (k, r) => s!"{k}->{r}"))]
+    for (rIn, uIn) in st1.inn.getD v #[] do
+      let invR := ix.inverse.getD rIn rIn
+      let invSups := ix.superRoles.getD invR #[]
+      let dOpt : Option Nat := match core.table.nodes.getD j .top with | .max _ _ d => some d | _ => none
+      let hasD := match dOpt with | some d => (st1.labels.getD uIn {}).contains d | none => false
+      let hasDualD := match dOpt with
+        | some d => (st1.labelList.getD uIn #[]).any fun k => decide (core.concept k == (core.concept d).dual)
+        | none => false
+      line "inc" [("to", toJson v), ("role", toJson rIn), ("invSups", toJson invSups), ("from", toJson uIn),
+        ("from_active", toJson (!crit1.getD uIn false && !st1.clashed.getD uIn false)),
+        ("from_noms", toJson (noms uIn)), ("from_has_d", toJson hasD), ("from_has_dual_d", toJson hasDualD)]
     for e in st1.out.getD v #[] do
       line "edge" [("from", toJson v), ("role", toJson e.role), ("target", toJson e.target),
         ("count", toJson e.count), ("filler", toJson e.filler), ("group", toJson e.group),

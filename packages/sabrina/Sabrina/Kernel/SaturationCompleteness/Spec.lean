@@ -511,18 +511,25 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
   nomCoLe : ∀ v, ActiveNode st crit v → hasPosNom c st v →
     ∀ j ∈ st.labels.getD v {}, ∀ m s d,
       c.table.nodes.getD j .top = .max m s d →
-      ∀ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList →
+      ∀ ρ u, ActiveNode st crit u →
+        (ρ, u) ∈ (st.inn.getD v #[]).toList →
         s ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList →
-        hasPosNom c st u ∧
-        (∃ j0 ∈ st.labels.getD v {}, ∃ a0, c.table.nodes.getD j0 .top = .atom (.nom a0 true) ∧
-          st.nodeOf[j0]? = some v) ∧
-        (∀ jn ∈ st.labels.getD v {}, ∀ a r, c.table.nodes.getD jn .top = .atom (.nom a true) →
-          st.nodeOf[jn]? = some r → v ≤ r) ∧
-        ∃ e' ∈ (st.out.getD v #[]).toList,
-          s ∈ (c.index.superRoles.getD e'.role #[]).toList ∧
-          (e'.target = u ∨
-            ∃ jn ∈ st.labels.getD u {}, ∃ a, c.table.nodes.getD jn .top = .atom (.nom a true) ∧
-              jn ∈ st.labels.getD e'.target {})
+        (∃ nd ∈ st.labels.getD u {}, c.concept nd = (c.concept d).dual) ∨
+        (hasPosNom c st u ∧
+          ∃ r, ActiveNode st crit r ∧
+            (∃ j0 ∈ st.labels.getD v {}, ∃ a0, c.table.nodes.getD j0 .top = .atom (.nom a0 true) ∧
+              st.nodeOf[j0]? = some r) ∧
+            (∀ jn ∈ st.labels.getD v {}, ∀ a r', c.table.nodes.getD jn .top = .atom (.nom a true) →
+              st.nodeOf[jn]? = some r' → r ≤ r') ∧
+            ((s ∈ st.loops.getD r {} ∧
+                (u = r ∨
+                  ∃ jn ∈ st.labels.getD u {}, ∃ a, c.table.nodes.getD jn .top = .atom (.nom a true) ∧
+                    jn ∈ st.labels.getD r {})) ∨
+              ∃ e' ∈ (st.out.getD r #[]).toList,
+                s ∈ (c.index.superRoles.getD e'.role #[]).toList ∧
+                (e'.target = u ∨
+                  ∃ jn ∈ st.labels.getD u {}, ∃ a, c.table.nodes.getD jn .top = .atom (.nom a true) ∧
+                    jn ∈ st.labels.getD e'.target {})))
   nomNegHasNode : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
     c.table.nodes.getD j .top = .atom (.nom a false) →
     ∃ jpos r, c.table.lookup (.nom a true) = some jpos ∧ st.nodeOf[jpos]? = some r ∧ ActiveNode st crit r

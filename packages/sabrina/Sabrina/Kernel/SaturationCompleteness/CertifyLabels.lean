@@ -247,6 +247,13 @@ def certNominals (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Arr
       let edges := st.out.getD v #[]
       let inc := st.inn.getD v #[]
       let hasNomV := hasPosNomArr c st v
+      let rCanon? : Option Nat := ll.foldl (fun acc jn =>
+        match t.nodes.getD jn .top with
+        | .atom (.nom _ true) =>
+          match st.nodeOf[jn]? with
+          | some r => some (match acc with | none => r | some b => min b r)
+          | none => acc
+        | _ => acc) none
       let labelsOk := ll.all fun j =>
         match t.nodes.getD j .top with
         | .atom (.nom _ true) =>
@@ -264,30 +271,49 @@ def certNominals (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Arr
             match st.nodeOf[jpos]? with
             | none => false
             | some r => isActive st crit r
-        | .max _ s _ =>
+        | .max _ s d =>
           if !hasNomV then true
           else
-            let selfCanon :=
-              ll.any (fun j0 =>
-                match t.nodes.getD j0 .top with
-                | .atom (.nom _ true) => st.nodeOf[j0]? == some v
-                | _ => false) &&
-              ll.all (fun jn =>
-                match t.nodes.getD jn .top with
-                | .atom (.nom _ true) =>
-                  match st.nodeOf[jn]? with
-                  | some r => decide (v ≤ r)
-                  | none => true
-                | _ => true)
+            let dualD? := t.lookup (c.concept d).dual
             inc.all (fun p =>
+              !isActive st crit p.2 ||
               !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||
-              (selfCanon && isActive st crit p.2 && hasPosNomArr c st p.2 &&
-                edges.any (fun e' => (ix.superRoles.getD e'.role #[]).contains s &&
-                  (e'.target == p.2 ||
-                    (st.labelList.getD p.2 #[]).any fun jn =>
+              (match dualD? with
+               | some nd => (st.labels.getD p.2 {}).contains nd
+               | none => false) ||
+              (hasPosNomArr c st p.2 &&
+                match rCanon? with
+                | none => false
+                | some r =>
+                  let rCanonOk :=
+                    isActive st crit r &&
+                    ll.any (fun j0 =>
+                      match t.nodes.getD j0 .top with
+                      | .atom (.nom _ true) => st.nodeOf[j0]? == some r
+                      | _ => false) &&
+                    ll.all (fun jn =>
                       match t.nodes.getD jn .top with
-                      | .atom (.nom _ true) => (st.labels.getD e'.target {}).contains jn
-                      | _ => false))))
+                      | .atom (.nom _ true) =>
+                        match st.nodeOf[jn]? with
+                        | some r' => decide (r ≤ r')
+                        | none => true
+                      | _ => true)
+                  let rEdges := st.out.getD r #[]
+                  let rLoops := st.loops.getD r {}
+                  let rLab := st.labels.getD r {}
+                  rCanonOk &&
+                  ((rLoops.contains s &&
+                      (p.2 == r ||
+                        (st.labelList.getD p.2 #[]).any fun jn =>
+                          match t.nodes.getD jn .top with
+                          | .atom (.nom _ true) => rLab.contains jn
+                          | _ => false)) ||
+                    rEdges.any (fun e' => (ix.superRoles.getD e'.role #[]).contains s &&
+                      (e'.target == p.2 ||
+                        (st.labelList.getD p.2 #[]).any fun jn =>
+                          match t.nodes.getD jn .top with
+                          | .atom (.nom _ true) => (st.labels.getD e'.target {}).contains jn
+                          | _ => false)))))
         | _ => true
       let countOneOk := edges.all fun e =>
         decide (e.count ≤ 1) || !hasPosNomArr c st e.target
@@ -306,8 +332,14 @@ def certNominalsFailures (c : CoreTBox p) (st : State) (crit : Array Bool) (limi
     let ll := st.labelList.getD v #[]
     let edges := st.out.getD v #[]
     let inc := st.inn.getD v #[]
-    let loops := st.loops.getD v {}
     let hasNomV := hasPosNomArr c st v
+    let rCanon? : Option Nat := ll.foldl (fun acc jn =>
+      match t.nodes.getD jn .top with
+      | .atom (.nom _ true) =>
+        match st.nodeOf[jn]? with
+        | some r => some (match acc with | none => r | some b => min b r)
+        | none => acc
+      | _ => acc) none
     for j in ll do
       let why : Option String := match t.nodes.getD j .top with
         | .atom (.nom _ true) =>
@@ -326,31 +358,50 @@ def certNominalsFailures (c : CoreTBox p) (st : State) (crit : Array Bool) (limi
             match st.nodeOf[jpos]? with
             | none => some "negated nominal without node"
             | some r => if isActive st crit r then none else s!"negated nominal node {r} inactive"
-        | .max m s _ =>
+        | .max m s d =>
           if !hasNomV then none
           else
-            let selfCanon :=
-              ll.any (fun j0 =>
-                match t.nodes.getD j0 .top with
-                | .atom (.nom _ true) => st.nodeOf[j0]? == some v
-                | _ => false) &&
-              ll.all (fun jn =>
-                match t.nodes.getD jn .top with
-                | .atom (.nom _ true) =>
-                  match st.nodeOf[jn]? with
-                  | some r => decide (v ≤ r)
-                  | none => true
-                | _ => true)
+            let dualD? := t.lookup (c.concept d).dual
             let incOk := inc.all (fun p =>
+              !isActive st crit p.2 ||
               !(ix.superRoles.getD (ix.inverse.getD p.1 p.1) #[]).contains s ||
-              (selfCanon && isActive st crit p.2 && hasPosNomArr c st p.2 &&
-                edges.any (fun e' => (ix.superRoles.getD e'.role #[]).contains s &&
-                  (e'.target == p.2 ||
-                    (st.labelList.getD p.2 #[]).any fun jn =>
+              (match dualD? with
+               | some nd => (st.labels.getD p.2 {}).contains nd
+               | none => false) ||
+              (hasPosNomArr c st p.2 &&
+                match rCanon? with
+                | none => false
+                | some r =>
+                  let rCanonOk :=
+                    isActive st crit r &&
+                    ll.any (fun j0 =>
+                      match t.nodes.getD j0 .top with
+                      | .atom (.nom _ true) => st.nodeOf[j0]? == some r
+                      | _ => false) &&
+                    ll.all (fun jn =>
                       match t.nodes.getD jn .top with
-                      | .atom (.nom _ true) => (st.labels.getD e'.target {}).contains jn
-                      | _ => false))))
-            if !incOk then some s!"max {m} role={s}: incoming edge (selfCanon={selfCanon})"
+                      | .atom (.nom _ true) =>
+                        match st.nodeOf[jn]? with
+                        | some r' => decide (r ≤ r')
+                        | none => true
+                      | _ => true)
+                  let rEdges := st.out.getD r #[]
+                  let rLoops := st.loops.getD r {}
+                  let rLab := st.labels.getD r {}
+                  rCanonOk &&
+                  ((rLoops.contains s &&
+                      (p.2 == r ||
+                        (st.labelList.getD p.2 #[]).any fun jn =>
+                          match t.nodes.getD jn .top with
+                          | .atom (.nom _ true) => rLab.contains jn
+                          | _ => false)) ||
+                    rEdges.any (fun e' => (ix.superRoles.getD e'.role #[]).contains s &&
+                      (e'.target == p.2 ||
+                        (st.labelList.getD p.2 #[]).any fun jn =>
+                          match t.nodes.getD jn .top with
+                          | .atom (.nom _ true) => (st.labels.getD e'.target {}).contains jn
+                          | _ => false)))))
+            if !incOk then some s!"max {m} role={s}: incoming edge (canon={rCanon?})"
             else none
         | _ => none
       if let some w := why then

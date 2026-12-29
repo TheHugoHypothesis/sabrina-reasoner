@@ -437,8 +437,10 @@ theorem unravel_atMost {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ :
           change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
           rw [h2, hcr, flipRole_flip]
         have hsup := superRoles_of_roleSubStar c hcore.canon hinvE.1 hslt (hinvRole.symm ▸ hsub)
-        obtain ⟨hnomY, ⟨j0, hj0, a0, hnd0, hno0⟩, hminC, e', he', hsup', htgt'⟩ := hnoInnW e.role (objProj y) hwf.2.2.2.1 hsup
-        have hcanEq : nomCanon c st crit e.target hcl hwAct hnomE = e.target := by
+        rcases hnoInnW e.role (objProj y) y.2.active hwf.2.2.2.1 hsup with
+          hndY | ⟨hnomY, r, hrAct, ⟨j0, hj0, a0, hnd0, hno0⟩, hminC, hloopOrOut⟩
+        · exact absurd hyD (ih_nd y hndY)
+        have hcanEq : nomCanon c st crit e.target hcl hwAct hnomE = r := by
           have hms := minNat_spec (nomCanon_exists c hcl hwAct hnomE)
           obtain ⟨jn, hjn, hjnLt, ⟨an, hcanA⟩, hnoN, _⟩ := hms
           have hndN : c.table.nodes.getD jn .top = .atom (.nom an true) := by
@@ -452,9 +454,9 @@ theorem unravel_atMost {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ :
             cases hn : c.table.nodes[jn] <;> simp [hn] at hok
             · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem hjN, hn]; simp [hok]
             all_goals obtain ⟨_, _, _, _, _, heq⟩ := hok; cases heq
-          have hle1 : e.target ≤ nomCanon c st crit e.target hcl hwAct hnomE :=
+          have hle1 : r ≤ nomCanon c st crit e.target hcl hwAct hnomE :=
             hminC jn hjn an _ hndN hnoN
-          have hle2 : nomCanon c st crit e.target hcl hwAct hnomE ≤ e.target := by
+          have hle2 : nomCanon c st crit e.target hcl hwAct hnomE ≤ r := by
             have hj0Lt : j0 < c.table.concepts.size := hcl.labelInBounds e.target hwAct j0 hj0
             have hcj0 : c.concept j0 = .nom a0 true := by
               have hj0N : j0 < c.table.nodes.size := c.wf.size ▸ hj0Lt
@@ -465,11 +467,10 @@ theorem unravel_atMost {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ :
               dsimp only at hok
               rw [hnd0] at hok
               simpa [CoreTBox.concept, Array.getD_eq_getD_getElem?, hj0Lt] using hok
-            exact minNat_le (nomCanon_exists c hcl hwAct hnomE) ⟨j0, hj0, hj0Lt, ⟨a0, hcj0⟩, hno0, hwAct⟩
+            exact minNat_le (nomCanon_exists c hcl hwAct hnomE) ⟨j0, hj0, hj0Lt, ⟨a0, hcj0⟩, hno0, hrAct⟩
           exact Nat.le_antisymm hle2 hle1
-        have hxEq : objProj x = e.target := by
+        have hxEq : objProj x = r := by
           simp only [objProj, hxN, rawProj, ← hcanon, hcanEq]
-        have he'X : e' ∈ (st.out.getD (objProj x) #[]).toList := hxEq.symm ▸ he'
         obtain ⟨ry, hyNom⟩ := (y.2.hasPosNom_iff).mp hnomY
         have hyCan : nomCanon c st crit ry hcl (by simpa [objProj, hyNom, rawProj] using y.2.active)
             (by simpa [objProj, hyNom, rawProj] using hnomY) = ry := by
@@ -478,6 +479,44 @@ theorem unravel_atMost {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ :
           subst hyNom
           cases hyV with
           | nom _ _ _ hc' => exact hc'
+        rcases hloopOrOut with ⟨hsLoop, huEqOrNom⟩ | ⟨e', he', hsup', htgt'⟩
+        · have hlabIff : ∀ k, k ∈ st.labels.getD r {} ↔ k ∈ st.labels.getD (objProj y) {} := by
+            rcases huEqOrNom with heq | ⟨jn, hjnY, an, hndJn, hjnR⟩
+            · rw [heq]; exact fun _ => Iff.rfl
+            · obtain ⟨ry1, hno1, _, hiff1⟩ := hcl.nomCoo (objProj y) y.2.active jn hjnY an hndJn
+              obtain ⟨ry2, hno2, _, hiff2⟩ := hcl.nomCoo r hrAct jn hjnR an hndJn
+              have hreq : ry2 = ry1 := Option.some.inj (hno2.symm.trans hno1)
+              subst hreq
+              exact fun k => (hiff2 k).trans (hiff1 k).symm
+          have hnomR : hasPosNom c st r := by
+            obtain ⟨jn, hjn, hjLt, hnomJ⟩ := hnomY
+            exact ⟨jn, (hlabIff jn).mpr hjn, hjLt, hnomJ⟩
+          have hrCan : nomCanon c st crit r hcl hrAct hnomR = r := by
+            have := nomCanon_eq_of_labels_iff c hcl hrAct hwAct hnomR hnomE
+              (fun k => hcanEq ▸ (hsp.2.2 k).symm)
+            exact this.trans hcanEq
+          have hyEqR : ry = r := by
+            have := nomCanon_eq_of_labels_iff c hcl hrAct
+              (by simpa [objProj, hyNom, rawProj] using y.2.active) hnomR
+              (by simpa [objProj, hyNom, rawProj] using hnomY)
+              (fun k => by simpa [objProj, hyNom, rawProj] using hlabIff k)
+            exact hyCan.symm.trans (this.symm.trans hrCan)
+          have hyVal : y.val = x.val := by rw [hyNom, hxN, hyEqR, ← hcanon, hcanEq]
+          have hyEqX : y = x := Subtype.ext hyVal
+          have hsLoopX : s ∈ st.loops.getD (objProj x) {} := hxEq.symm ▸ hsLoop
+          have hdMem : d ∈ st.labels.getD (objProj x) {} := by
+            rcases hcl.maxLoopDecided _ x.2.active j hj m s d hnd hsLoopX with hd | hndX
+            · exact hd
+            · exact absurd hyD (ih_nd y (hyEqX ▸ hndX))
+          have hsC : (st.loops.getD (objProj x) {}).contains s = true := by
+            rw [Std.HashSet.contains_iff_mem]; exact hsLoopX
+          have hdC : (st.labels.getD (objProj x) {}).contains d = true := by
+            rw [Std.HashSet.contains_iff_mem]; exact hdMem
+          rw [hyVal]
+          apply List.mem_append_left
+          apply List.mem_append_right
+          simp only [U_self, hsC, hdC, Bool.and_self, ↓reduceIte, List.mem_singleton]
+        have he'X : e' ∈ (st.out.getD (objProj x) #[]).toList := hxEq.symm ▸ he'
         have hlabIff : ∀ k, k ∈ st.labels.getD e'.target {} ↔ k ∈ st.labels.getD (objProj y) {} := by
           rcases htgt' with heq | ⟨jn, hjnY, an, hndJn, hjnT⟩
           · rw [heq]; exact fun _ => Iff.rfl
