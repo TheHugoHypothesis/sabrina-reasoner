@@ -1,6 +1,7 @@
 import Sabrina.Calculi.Saturation.State
 import Sabrina.Calculi.Saturation.RoleAuto
 import Sabrina.Kernel.SatCheck
+import Sabrina.Observability.MemoryBudget
 
 /-!
 # Global saturation graph
@@ -1719,9 +1720,11 @@ def satStep (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (r
     so each pop performs zero `SatWork`/`Prod` heap allocations. -/
 def satLoopGo (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (rel : Relevance)
     (cfg : SatConfig) (lt : LogTables) : Nat → StepAcc → Nat → Nat → Bool → State × Array SatStep
-  | 0, acc, _, _, _ => ({ acc.st.putQueue acc.adds with saturated := false }, acc.log)
+  | 0, acc, _, _, _ => ({ acc.st.putQueue acc.adds with saturated := false }, #[])
   | fuel + 1, acc, qi, pi, clashDirty =>
-    if qi < acc.adds.size then
+    if fuel &&& 15 == 0 && Observability.outOfRoom fuel then
+      ({ acc.st.putQueue acc.adds with saturated := false }, #[])
+    else if qi < acc.adds.size then
       let v := acc.adds.nodes[qi]!
       let i := acc.adds.labels[qi]!
       let qi' := qi + 1
@@ -1922,6 +1925,8 @@ def saturateWithPathsLogged (c : CoreTBox p) (ix : CoreTBox.Index) (paths : Path
   let budget := max 20_000_000 (c.table.concepts.size * c.table.concepts.size * 16)
   let (st1, log1) := satLoop c ix paths rel cfg lt budget
     { st, qi := 0, pi := 0, forward := {}, clashDirty := true, log }
+  if !st1.saturated then
+    return ({ st1 with queue := {}, disjWatch := #[], pathQueue := {}, pathFacts := #[] }, #[])
   let (st1, log2) := allWeakenRounds c ix paths rel cfg lt (allWeakenCands c) budget 8 st1 log1
   let (st2, log3) := postClashPass c ix cfg lt st1 log2
   return ({ st2 with queue := {}, disjWatch := #[], pathQueue := {}, pathFacts := #[] }, log3)

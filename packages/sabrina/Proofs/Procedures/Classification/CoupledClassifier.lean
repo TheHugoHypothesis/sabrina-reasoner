@@ -2128,6 +2128,10 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
   generalize hresDef : runWithABoxLogged core namedClasses (aboxSeeds p) auto? = runOut at hcls
   rcases runOut with ⟨namedArr, res, aboxStatus, log⟩
   dsimp only at hcls
+  cases hsat : res.state.saturated with
+  | false => simp [hsat] at hcls
+  | true =>
+  simp only [hsat, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hcls
   cases hinc : (aboxStatus.inconsistent &&
       SatCheck.checkABoxInconsistent core (SatCheck.checkSatLog core auto? log) (aboxSeeds p)) with
   | true =>
