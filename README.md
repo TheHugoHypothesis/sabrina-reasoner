@@ -49,6 +49,11 @@ sabrina-query --explain input.owl --query "SubClassOf(:A :C)"
 
 Options such as `--workers`, `--strategy` and `--budget` change the speed, never the answer. [CLI_USAGE.md](CLI_USAGE.md) describes every option, the JSON requests and the diagnostics of `sabrina-dev`.
 
+## Integrations
+
+- [sabrina-reasoner-python](https://github.com/TheHugoHypothesis/sabrina-reasoner-python) — Python client and Owlready2 integration (`pip install sabrina-reasoner`).
+- [open-ontologies](https://github.com/fabio-rovai/open-ontologies) — Ontology CLI and MCP server with SABRINA as an OWL 2 DL reasoner (`--profile owl-dl-sabrina`).
+
 ## Build and verify
 
 Lean 4.36.0 comes with the pinned [toolchain](lean-toolchain). The scripts need Python 3.
