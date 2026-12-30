@@ -166,7 +166,7 @@ theorem classifyOntologyFastWithModelRuntime_isSome_of_admitted {o : Ontology}
     (classifyOntologyFastWithModelRuntime o decls w initModel? aux pp strategy out?).isSome =
       true := by
   unfold classifyOntologyFastWithModelRuntime
-  dsimp only
+  simp only [Observability.gaveBack_eq, Bool.false_eq_true, ↓reduceIte]
   have hfb : ∀ sat?,
       (pipelineFallback o (out?.getD (collectOutputClasses o decls aux)) w
         initModel? strategy sat?).isSome = true :=

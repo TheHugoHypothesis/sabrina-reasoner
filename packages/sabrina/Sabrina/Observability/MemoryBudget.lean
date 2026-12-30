@@ -88,22 +88,44 @@ def memoryTight (_step : Nat) : Bool := false
 
 @[simp] theorem memoryTight_eq (step : Nat) : memoryTight step = false := rfl
 
+set_option compiler.extract_closed false in
+@[never_extract, noinline] private unsafe def gaveBackImpl (_step : Nat) : Bool :=
+  unsafeBaseIO do
+    let tid ← IO.getTID
+    return (← attemptsRef.get)[tid]? == some true
+
+/-- Whether the current thread's `attempt` has already given its memory back. Logically `false`. -/
+@[never_extract, noinline, implemented_by gaveBackImpl]
+def gaveBack (_step : Nat) : Bool := false
+
+@[simp] theorem gaveBack_eq (step : Nat) : gaveBack step = false := rfl
+
 private unsafe def attemptImpl {α β : Type} (f : α → β) (x : α) : Option β := unsafeBaseIO do
   if (← memoryBudgetRef.get) == 0 then return some (f x)
   let tid ← IO.getTID
-  -- Nothing more starts beside other work while the memory is nearly full.
-  let starts ← do
-    if (← memoryPressedRef.get) && (← memoryLevelRef.get) ≥ 2 then
-      attemptsRef.modifyGet fun m => if m.isEmpty then (true, m.insert tid false) else (false, m)
-    else
-      attemptsRef.modify (·.insert tid false)
-      pure true
-  if !starts then return none
-  let r ← (IO.lazyPure fun _ => f x).toBaseIO
-  let gaveUp ← attemptsRef.modifyGet fun m => (m[tid]? == some true, m.erase tid)
-  match r with
-  | .ok r => return if gaveUp then none else some r
-  | .error _ => return none
+  -- Reentrant on the same thread: keep the outer attempt entry intact.
+  match (← attemptsRef.get)[tid]? with
+  | some true => return none
+  | some false =>
+    let r ← (IO.lazyPure fun _ => f x).toBaseIO
+    let gaveUp := (← attemptsRef.get)[tid]? == some true
+    match r with
+    | .ok r => return if gaveUp then none else some r
+    | .error _ => return none
+  | none =>
+    -- Nothing more starts beside other work while the memory is nearly full.
+    let starts ← do
+      if (← memoryPressedRef.get) && (← memoryLevelRef.get) ≥ 2 then
+        attemptsRef.modifyGet fun m => if m.isEmpty then (true, m.insert tid false) else (false, m)
+      else
+        attemptsRef.modify (·.insert tid false)
+        pure true
+    if !starts then return none
+    let r ← (IO.lazyPure fun _ => f x).toBaseIO
+    let gaveUp ← attemptsRef.modifyGet fun m => (m[tid]? == some true, m.erase tid)
+    match r with
+    | .ok r => return if gaveUp then none else some r
+    | .error _ => return none
 
 /-- `some (f x)`. At runtime `none` when `f x` gave its memory back or did not start for lack of it; then `f x` is to
 be computed once more. Meant for work that runs beside other work. -/

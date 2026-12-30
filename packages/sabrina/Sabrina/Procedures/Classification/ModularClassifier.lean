@@ -195,9 +195,11 @@ def classifyCoupledOrModular (o : Ontology) (namedClasses : List IRI) (numWorker
   match classifyCoupledOrSeed o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption with
   | some s => some s
   | none =>
-    Observability.timed "pipeline.coupled_modular"
-      (fun _ => classifyCoupledModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption)
-      (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
-                 ("seeded", .bool r.isSome)])
+    if Observability.gaveBack 0 then none
+    else
+      Observability.timed "pipeline.coupled_modular"
+        (fun _ => classifyCoupledModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption)
+        (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
+                   ("seeded", .bool r.isSome)])
 
 end Sabrina.OWL2.Classifiers

@@ -43,7 +43,7 @@ theorem classifyOntologyFastRuntime_nonEL_workers_eq (o : Ontology)
     classifyOntologyFastRuntime o decls workers auxiliaryClass? false strategy =
       classifyOntologyFastRuntime o decls 1 auxiliaryClass? false strategy := by
   simp only [classifyOntologyFastRuntime, classifyOntologyFastWithModelRuntime, pipelineFallback,
-    Observability.timed_eq,
+    Observability.timed_eq, Observability.gaveBack_eq, Bool.false_eq_true,
     Bool.and_eq_true, beq_iff_eq, h, hT, false_and, and_false, ↓reduceIte,
     classifyCoupledOrModular_workers_eq,
     HornCB.classifyHornCB_workers_eq,

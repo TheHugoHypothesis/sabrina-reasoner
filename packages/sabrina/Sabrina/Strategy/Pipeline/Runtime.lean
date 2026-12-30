@@ -540,6 +540,7 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
       match coupled?.bind (·.pureHierarchy?) with
       | some h => some h
       | none =>
+        if Observability.gaveBack 0 then none else
         let sat? := match coupled? with
           | some seed => some seed
           | none =>
@@ -572,7 +573,8 @@ def classifyOntologyFastWithModelRuntime (o : Ontology)
         else none
       match coupled?.bind (·.pureHierarchy?) with
       | some h => some h
-      | none => fallback coupled?
+      | none =>
+        if Observability.gaveBack 0 then none else fallback coupled?
 
 def classifyOntologyFastRuntime (o : Ontology) (decls : List FunctionalSyntax.EntityDecl := [])
     (numWorkers : Nat := 8) (auxiliaryClass? : Option IRI := none) (profilePairs : Bool := false)

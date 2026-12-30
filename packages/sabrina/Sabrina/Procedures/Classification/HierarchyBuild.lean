@@ -52,11 +52,21 @@ def mapParallel {α β : Type} (workers : Nat) (f : α → β) (xs : List α) (t
     (finishParts (·.map f) (workers.log2 - 1) ((spawnChunks 1 run parts.length parts).flatMap Task.get)).flatten
 
 /-- Evaluate `a ()` on its own task while evaluating `b ()`; semantically `(a (), b ())`.
+    Under memory pressure (`memoryTight`) runs sequentially; if memory fills while both run,
+    one yields (`Observability.attempt`) and is re-run alone after the other finishes.
     `@[noinline]` keeps the compiler from floating `b`'s work past `a`'s join. -/
 @[noinline] def par2 {α β : Type} (a : Unit → α) (b : Unit → β) : α × β :=
-  let t := Task.spawn a
-  let y := b ()
-  (t.get, y)
+  if Observability.memoryTight 0 then
+    let x := a ()
+    let y := b ()
+    (x, y)
+  else
+    let t := Task.spawn fun _ => Observability.attempt a ()
+    let y? := Observability.attempt b ()
+    let x? := t.get
+    let x := match x? with | some x => x | none => a ()
+    let y := match y? with | some y => y | none => b ()
+    (x, y)
 
 /-- Assemble a consistent `ClassHierarchy` from per-class facts: an unsatisfiable class is below
     every class, a satisfiable one below exactly `subsOf a`. -/

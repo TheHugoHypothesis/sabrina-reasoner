@@ -627,7 +627,7 @@ theorem classifyCoupledOrModular_sound {o : Ontology} {namedClasses : List IRI} 
     exact classifyCoupledOrSeed_sound h1
   | none =>
     rw [h1] at hcls
-    simp only [Observability.timed_eq] at hcls
+    simp only [Observability.gaveBack_eq, Bool.false_eq_true, ↓reduceIte, Observability.timed_eq] at hcls
     exact classifyCoupledModular_sound hcls
 
 private theorem solveModParts_workers_eq (o : Ontology) (idx : LocalityIndex)
@@ -691,7 +691,7 @@ theorem classifyCoupledOrModular_workers_eq (o : Ontology) (namedClasses : List 
     classifyCoupledOrModular o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption =
       classifyCoupledOrModular o namedClasses 1 params useBinaryAbsorption useNominalAbsorption := by
   unfold classifyCoupledOrModular
-  simp only [Observability.timed_eq]
+  simp only [Observability.gaveBack_eq, Bool.false_eq_true, ↓reduceIte, Observability.timed_eq]
   rw [classifyCoupledOrSeed_workers_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption,
       classifyCoupledModular_workers_eq o namedClasses numWorkers params useBinaryAbsorption useNominalAbsorption]
 

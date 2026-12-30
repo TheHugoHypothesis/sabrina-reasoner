@@ -122,7 +122,7 @@ theorem classifyOntologyFastWithModelRuntime_correct {o : Ontology}
     exact classifyTableauFallback_correct hA hseed hs h
   have hnone : ∀ s, (none : Option SatSeedResult) = some s → SatSeedValid o NC s :=
     fun _ h => by cases h
-  simp only [Observability.timed_eq] at h
+  simp only [Observability.timed_eq, Observability.gaveBack_eq, Bool.false_eq_true, ↓reduceIte] at h
   split at h
   · split at h
     · rename_i elAxs hn
