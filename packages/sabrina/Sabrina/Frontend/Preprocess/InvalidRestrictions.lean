@@ -83,9 +83,7 @@ def ruleRanges (r : SWRLRule) : List DataRange :=
 expression. -/
 def allowed (t : IRI) (f : Facet) : Bool :=
   match decodeLiteral f.bound with
-  | some v => checkApplicableFacet t f.name v && match v with
-    | .plainLiteral pat _ => f.name != xsd "pattern" || (parseCompleteRegex pat).isSome
-    | _ => true
+  | some v => checkApplicableFacet t f.name v
   | none => false
 
 /-- `s` with an end that no other part of it can be taken for, so that different restrictions get different names. -/
@@ -133,7 +131,12 @@ def avoids : DataRange → Bool
 def warning (t : IRI) (f : Facet) : String :=
   let why := match decodeLiteral f.bound with
     | none => "its value cannot be read"
-    | some v => if checkApplicableFacet t f.name v then "its pattern is malformed" else "the datatype does not take it"
+    | some (.plainLiteral pat "") =>
+      if f.name == xsd "pattern" && (parseCompleteRegex pat).isNone &&
+          match findDatatype t with | some (.str _) | some .anyURI => true | _ => false then
+        "its pattern is malformed"
+      else "the datatype does not take it"
+    | some _ => "the datatype does not take it"
   s!"facet <{f.name}> \"{f.bound.lexical}\"^^<{f.bound.datatype}> on <{t}> is not allowed in OWL 2 ({why}) \
 and was read as an unknown datatype"
 

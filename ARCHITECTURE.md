@@ -131,7 +131,7 @@ Parallel EL and Horn-SHIQ have their own checkers next to the calculus (`checkCa
 | Reading `.ofn` files | `FunctionalSyntaxFast.parseDocumentWithId` | `parseDocumentWithId_ok_iff`, `parseDocumentWithId_sound`, `parseDocumentWithId_complete_or_budget` |
 | Strict OWL 2 DL checks | `checkStrictOWL2DL` | `checkStrictOWL2DL_iff` |
 
-"Always answer" says nothing about time or memory, and from the W3C definition it has three assumptions (ROADMAP, section 2). The list `HEADLINE_THEOREMS` in `scripts/verify_axioms.py` has all of the roughly 380 main theorems.
+"Always answer" says nothing about time or memory. The list `HEADLINE_THEOREMS` in `scripts/verify_axioms.py` has all of the roughly 380 main theorems.
 
 ## Strategy and profiles
 

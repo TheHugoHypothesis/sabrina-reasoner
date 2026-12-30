@@ -969,7 +969,10 @@ def builtinToDataRange? (b : IRI) (args : List DArg) : Option (IRI × DataRange)
     match args with
     | [.var v, .lit patLit] =>
       match decodeLiteral patLit with
-      | some (.plainLiteral _ "") => some (v, .restriction (xsd "string") [⟨xsd "pattern", patLit⟩])
+      | some (.plainLiteral pat "") =>
+        if (parseCompleteRegex pat).isSome then
+          some (v, .restriction (xsd "string") [⟨xsd "pattern", patLit⟩])
+        else none
       | _ => none
     | _ => none
   else if b == swrlb "stringLength" then

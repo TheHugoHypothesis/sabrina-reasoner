@@ -307,67 +307,51 @@ theorem consistencyFastRuntime_exists_correct_of_strict {o : Ontology}
   consistencyFastRuntime_exists_correct_of_admitted (Admitted.of_strict h) w strategy
 
 /-- Every rule-free ontology satisfying the independent W3C OWL 2 DL specification
-    `SpecDL.OWL2DLRegular datatypeMap` (plus the three temporary admission hypotheses) is
-    classified by `classifyOntologyFastRuntime`, for every strategy, worker count, and output
-    signature. This says nothing about running time or memory consumption. -/
+    `SpecDL.OWL2DLRegular datatypeMap` is classified by `classifyOntologyFastRuntime`, for
+    every strategy, worker count, and output signature. This says nothing about running time
+    or memory consumption. -/
 theorem classifyOntologyFastRuntime_isSome_of_spec {o : Ontology}
     (h : SpecDL.OWL2DLRegular datatypeMap o)
-    (hdu : SpecDL.NoBuiltinDisjointUnion o)
-    (hnd : SpecDL.NoDuplicateDatatypeDef o)
-    (hpat : SpecDL.PatternsReadable o)
     (decls : List FunctionalSyntax.EntityDecl) (w : Nat) (aux : Option IRI) (pp : Bool)
     (strategy : Strategy) (out? : Option (List IRI)) :
     (classifyOntologyFastRuntime o decls w aux pp strategy out?).isSome = true :=
   classifyOntologyFastRuntime_isSome_of_admitted
-    (SpecDL.admitted_of_spec h hdu hnd hpat) decls w aux pp strategy out?
+    (SpecDL.admitted_of_spec h) decls w aux pp strategy out?
 
 /-- **End-to-end existence and correctness of runtime classification from the W3C OWL 2 DL
-    specification**: for every rule-free ontology satisfying `SpecDL.OWL2DLRegular datatypeMap`
-    (together with the three temporary hypotheses `SpecDL.NoBuiltinDisjointUnion`,
-    `SpecDL.NoDuplicateDatatypeDef`, and `SpecDL.PatternsReadable`), every strategy, worker
-    count, and output signature, `classifyOntologyFastRuntime` returns a hierarchy `hier` that is
-    exact under `realDatatypeMap`. This says nothing about running time or memory consumption. -/
+    specification**: for every rule-free ontology satisfying `SpecDL.OWL2DLRegular datatypeMap`,
+    every strategy, worker count, and output signature, `classifyOntologyFastRuntime` returns a
+    hierarchy `hier` that is exact under `realDatatypeMap`. This says nothing about running time
+    or memory consumption. -/
 theorem classifyOntologyFastRuntime_exists_correct_of_spec {o : Ontology}
     (h : SpecDL.OWL2DLRegular datatypeMap o)
-    (hdu : SpecDL.NoBuiltinDisjointUnion o)
-    (hnd : SpecDL.NoDuplicateDatatypeDef o)
-    (hpat : SpecDL.PatternsReadable o)
     (decls : List FunctionalSyntax.EntityDecl) (w : Nat) (aux : Option IRI) (pp : Bool)
     (strategy : Strategy) (out? : Option (List IRI)) :
     ∃ hier, classifyOntologyFastRuntime o decls w aux pp strategy out? = some hier ∧
       HierarchyCorrect realDatatypeMap o (out?.getD (collectOutputClasses o decls aux)) hier :=
   classifyOntologyFastRuntime_exists_correct_of_admitted
-    (SpecDL.admitted_of_spec h hdu hnd hpat) decls w aux pp strategy out?
+    (SpecDL.admitted_of_spec h) decls w aux pp strategy out?
 
 /-- Every rule-free ontology satisfying the independent W3C OWL 2 DL specification
-    `SpecDL.OWL2DLRegular datatypeMap` (plus the three temporary admission hypotheses) is
-    decided by `consistencyFastRuntime`, for every worker count and strategy. This says nothing
-    about running time or memory consumption. -/
+    `SpecDL.OWL2DLRegular datatypeMap` is decided by `consistencyFastRuntime`, for every
+    worker count and strategy. This says nothing about running time or memory consumption. -/
 theorem consistencyFastRuntime_isSome_of_spec {o : Ontology}
     (h : SpecDL.OWL2DLRegular datatypeMap o)
-    (hdu : SpecDL.NoBuiltinDisjointUnion o)
-    (hnd : SpecDL.NoDuplicateDatatypeDef o)
-    (hpat : SpecDL.PatternsReadable o)
     (w : Nat) (strategy : Strategy) :
     (consistencyFastRuntime o w strategy).isSome = true :=
-  consistencyFastRuntime_isSome_of_admitted (SpecDL.admitted_of_spec h hdu hnd hpat) w strategy
+  consistencyFastRuntime_isSome_of_admitted (SpecDL.admitted_of_spec h) w strategy
 
 /-- **End-to-end existence and correctness of runtime consistency from the W3C OWL 2 DL
-    specification**: for every rule-free ontology satisfying `SpecDL.OWL2DLRegular datatypeMap`
-    (together with the three temporary hypotheses `SpecDL.NoBuiltinDisjointUnion`,
-    `SpecDL.NoDuplicateDatatypeDef`, and `SpecDL.PatternsReadable`), every worker count, and
-    every strategy, `consistencyFastRuntime` returns a boolean verdict exact for
-    `Satisfiable realDatatypeMap o`. This says nothing about running time or memory. -/
+    specification**: for every rule-free ontology satisfying `SpecDL.OWL2DLRegular datatypeMap`,
+    every worker count, and every strategy, `consistencyFastRuntime` returns a boolean verdict
+    exact for `Satisfiable realDatatypeMap o`. This says nothing about running time or memory. -/
 theorem consistencyFastRuntime_exists_correct_of_spec {o : Ontology}
     (h : SpecDL.OWL2DLRegular datatypeMap o)
-    (hdu : SpecDL.NoBuiltinDisjointUnion o)
-    (hnd : SpecDL.NoDuplicateDatatypeDef o)
-    (hpat : SpecDL.PatternsReadable o)
     (w : Nat) (strategy : Strategy) :
     ∃ b, consistencyFastRuntime o w strategy = some b ∧
       (b = true ↔ Satisfiable realDatatypeMap o) :=
   consistencyFastRuntime_exists_correct_of_admitted
-    (SpecDL.admitted_of_spec h hdu hnd hpat) w strategy
+    (SpecDL.admitted_of_spec h) w strategy
 
 /-! ### 3. Non-vacuity witness (datatype definition + property chain + cardinality restriction) -/
 
@@ -519,22 +503,8 @@ theorem classifyOntologyFastRuntime_spec_nonvacuous
       (b = true ↔ Satisfiable realDatatypeMap concreteStrictOntology)) := by
   have hspec : SpecDL.OWL2DLRegular datatypeMap concreteStrictOntology :=
     SpecDL.concreteStrictOntology_OWL2DLRegular
-  have hdu : SpecDL.NoBuiltinDisjointUnion concreteStrictOntology := by
-    intro h cs hm; simp [concreteStrictOntology] at hm
-  have hnd : SpecDL.NoDuplicateDatatypeDef concreteStrictOntology := by
-    simp [SpecDL.NoDuplicateDatatypeDef, concreteStrictOntology]
-  have hpat : SpecDL.PatternsReadable concreteStrictOntology := by
-    intro ax hax
-    simp only [concreteStrictOntology, List.mem_cons, List.not_mem_nil, or_false] at hax
-    rcases hax with rfl | rfl | rfl | rfl
-    · intro f hf
-      simp only [List.mem_singleton] at hf; subst hf
-      intro heq; exact absurd heq (by decide)
-    · trivial
-    · trivial
-    · trivial
-  exact ⟨classifyOntologyFastRuntime_exists_correct_of_spec hspec hdu hnd hpat
+  exact ⟨classifyOntologyFastRuntime_exists_correct_of_spec hspec
       decls w aux pp strategy out?,
-    consistencyFastRuntime_exists_correct_of_spec hspec hdu hnd hpat w strategy⟩
+    consistencyFastRuntime_exists_correct_of_spec hspec w strategy⟩
 
 end Sabrina.OWL2.Classifiers

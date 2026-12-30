@@ -22,9 +22,9 @@ Scope and delegations:
   (`d.builtin`, `d.validLiteral`, `d.validFacet`). For `xsd:pattern`, see the
   independent W3C XSD 1.1 Appendix G BNF grammar in
   `Sabrina.Semantics.Data.Datatypes.RegexGrammarCorrespondence`. Note that
-  `datatypeMap.validFacet` currently also accepts malformed `xsd:pattern` values
-  and `rdf:langRange` values that are not basic language ranges; for these two,
-  `OWL2DLRegular datatypeMap` is wider than the W3C text.
+  `datatypeMap.validFacet` validates `xsd:pattern` via `parseCompleteRegex`, while
+  still accepting `rdf:langRange` values that are not basic language ranges; for
+  `rdf:langRange`, `OWL2DLRegular datatypeMap` is wider than the W3C text.
 - Entity declarations and typing constraints (Section 5.8) are omitted here because
   they are already formalized independently of the normalizer in
   `Sabrina.OWL2.StrictTyping.TypingValid`.

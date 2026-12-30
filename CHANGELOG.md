@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **Unconditional W3C OWL 2 DL completeness theorems.** Removed all three remaining temporary hypotheses (`NoBuiltinDisjointUnion`, `NoDuplicateDatatypeDef`, and `PatternsReadable`) from `SpecDL.admitted_of_spec`, `classifyOntologyFastRuntime_exists_correct_of_spec`, `classifyOntologyFastRuntime_isSome_of_spec`, `consistencyFastRuntime_exists_correct_of_spec`, and `consistencyFastRuntime_isSome_of_spec`:
+  - `Datatypes.applicableFacet` and `Datatypes.checkApplicableFacet` now validate `xsd:pattern` facets via `parseCompleteRegex` (also guarding `SWRLBuiltins.builtinToDataRange?` for `swrlb:matches` and simplifying `InvalidRestrictions.allowed`, while keeping `"its pattern is malformed"` diagnostics).
+  - `Proofs/Procedures/Validation/SpecDL.lean` now proves `collectDefs_of_spec` directly from `DatatypeRestrictions` (`DefinedBySingle`) and handles `DisjointUnion` headed by `owl:Thing` / `owl:Nothing` via `normClassExpr_ok`.
+  - Added `SpecDL.neg_invalid_pattern` in `Proofs/Semantics/OWL2/SpecDL.lean` and updated `ROADMAP.md` and `ARCHITECTURE.md`.
+
 ## v1.5.1 (2026-12-29)
 
 - **No more out-of-memory crashes (`--memory <size|none>`):** SABRINA watches its own memory use and trades speed for lower RAM in stages — checkpointed search backups, dropping caches, fewer concurrent workers, and modular saturation — exiting cleanly with `UNKNOWN` if a budget still cannot be met. Normal runs stay at full speed (`+0.10%` instructions across the canary benchmarks).

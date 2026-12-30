@@ -330,10 +330,10 @@ def applicableFacet (t f : IRI) (bound : Value) : Prop :=
     (orderFacet f).isSome
   | some (.str _), .number q | some .anyURI, .number q | some .hexBinary, .number q | some .base64Binary, .number q =>
     q.den = 1 ∧ 0 ≤ q.num ∧ (lengthFacet f).isSome
-  | some (.str .plainLiteral), .plainLiteral _ lang =>
-    lang = "" ∧ (f = xsd "pattern" ∨ f = rdf "langRange")
-  | some (.str _), .plainLiteral _ lang | some .anyURI, .plainLiteral _ lang =>
-    lang = "" ∧ f = xsd "pattern"
+  | some (.str .plainLiteral), .plainLiteral pat lang =>
+    lang = "" ∧ ((f = xsd "pattern" ∧ (parseCompleteRegex pat).isSome = true) ∨ f = rdf "langRange")
+  | some (.str _), .plainLiteral pat lang | some .anyURI, .plainLiteral pat lang =>
+    lang = "" ∧ f = xsd "pattern" ∧ (parseCompleteRegex pat).isSome = true
   | _, _ => False
 
 def checkApplicableFacet (t f : IRI) (bound : Value) : Bool :=
@@ -346,10 +346,10 @@ def checkApplicableFacet (t f : IRI) (bound : Value) : Bool :=
     (orderFacet f).isSome
   | some (.str _), .number q | some .anyURI, .number q | some .hexBinary, .number q | some .base64Binary, .number q =>
     decide (q.den = 1 ∧ 0 ≤ q.num) && (lengthFacet f).isSome
-  | some (.str .plainLiteral), .plainLiteral _ lang =>
-    lang == "" && (f == xsd "pattern" || f == rdf "langRange")
-  | some (.str _), .plainLiteral _ lang | some .anyURI, .plainLiteral _ lang =>
-    lang == "" && f == xsd "pattern"
+  | some (.str .plainLiteral), .plainLiteral pat lang =>
+    lang == "" && ((f == xsd "pattern" && (parseCompleteRegex pat).isSome) || f == rdf "langRange")
+  | some (.str _), .plainLiteral pat lang | some .anyURI, .plainLiteral pat lang =>
+    lang == "" && f == xsd "pattern" && (parseCompleteRegex pat).isSome
   | _, _ => false
 
 def facetSpace (t f : IRI) : Value → Value → Prop

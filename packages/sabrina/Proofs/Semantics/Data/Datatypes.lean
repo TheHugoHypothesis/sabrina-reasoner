@@ -424,7 +424,7 @@ theorem applicableFacet_str_cases {t f : IRI} {bound : Value}
   · cases bound with
     | number q => exact .inl ⟨q, rfl, happ⟩
     | plainLiteral pat lang =>
-      obtain ⟨rfl, h | h⟩ := happ
+      obtain ⟨rfl, ⟨h, _⟩ | h⟩ := happ
       · exact .inr ⟨pat, rfl, .inl h⟩
       · exact .inr ⟨pat, rfl, .inr ⟨rfl, h⟩⟩
     | _ => exact False.elim happ
@@ -432,7 +432,7 @@ theorem applicableFacet_str_cases {t f : IRI} {bound : Value}
     cases bound with
     | number q => exact .inl ⟨q, rfl, happ⟩
     | plainLiteral pat lang =>
-      obtain ⟨rfl, h⟩ := happ
+      obtain ⟨rfl, h, _⟩ := happ
       exact .inr ⟨pat, rfl, .inl h⟩
     | _ => exact False.elim happ
 
@@ -443,9 +443,27 @@ theorem applicableFacet_anyURI_cases {f : IRI} {bound : Value}
   cases bound with
   | number q => exact .inl ⟨q, rfl, happ⟩
   | plainLiteral pat lang =>
-    obtain ⟨rfl, h⟩ := happ
+    obtain ⟨rfl, h, _⟩ := happ
     exact .inr ⟨pat, rfl, h⟩
   | _ => exact False.elim happ
+
+theorem applicableFacet_pattern_eq {t : IRI} {bound : Value}
+    (happ : applicableFacet t (xsd "pattern") bound) :
+    ∃ pat, bound = .plainLiteral pat "" ∧ (parseCompleteRegex pat).isSome = true := by
+  have hord : orderFacet (xsd "pattern") = none := by decide
+  have hlen : lengthFacet (xsd "pattern") = none := by decide
+  have hne : xsd "pattern" ≠ rdf "langRange" := by decide
+  cases h : findDatatype t with
+  | none => simp [applicableFacet, h] at happ
+  | some dt =>
+    cases dt with
+    | str kind =>
+      cases kind <;> cases bound <;>
+        simp [applicableFacet, h, hlen, hne] at happ
+      all_goals exact ⟨_, by rw [happ.1], happ.2⟩
+    | _ =>
+      cases bound <;> simp [applicableFacet, h, hord, hlen] at happ
+      all_goals exact ⟨_, by rw [happ.1], happ.2⟩
 
 theorem checkApplicableFacet_iff (t f : IRI) (bound : Value) :
     checkApplicableFacet t f bound = true ↔ applicableFacet t f bound := by

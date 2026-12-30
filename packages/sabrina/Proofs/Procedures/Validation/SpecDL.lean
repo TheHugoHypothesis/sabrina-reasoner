@@ -9,24 +9,14 @@ import Proofs.Logics.RoleChains.RankedPaths
     to SABRINA's exact SROIQD admission predicate (`Classification.Admitted`).
 
     Main theorem: `admitted_of_spec`:
-    `OWL2DLRegular datatypeMap o → NoBuiltinDisjointUnion o → NoDuplicateDatatypeDef o →
-      PatternsReadable o → Classification.Admitted o`.
-
-    Each of the three extra hypotheses is a separate named predicate corresponding to
-    a known temporary restriction in SABRINA:
-    1. `NoBuiltinDisjointUnion o`: no `DisjointUnion` headed by `owl:Thing`/`owl:Nothing`
-       (fixed on `rules-model-search`).
-    2. `NoDuplicateDatatypeDef o`: no two list entries defining the same datatype IRI
-       (fixed on `rules-model-search`).
-    3. `PatternsReadable o`: every `xsd:pattern` facet value is accepted by
-       `Datatypes.parseCompleteRegex` (should disappear once `Datatypes.applicableFacet`
-       validates `xsd:pattern` values). -/
+    `OWL2DLRegular datatypeMap o → Classification.Admitted o`. -/
 
 namespace Sabrina.OWL2.SpecDL
 
 open Sabrina.OWL2
 open Sabrina.OWL2.Datatypes (datatypeMap supportedDatatype decodeLiteral
   checkApplicableFacet applicableFacet checkApplicableFacet_iff
+  applicableFacet_pattern_eq
   findDatatype integerBounds orderFacet lengthFacet isStringSubtype xsd rdf
   owlReal owlRational parseCompleteRegex parseNamePattern NamePattern)
 open Sabrina.OWL2.DataRanges (lowerSmallRanges lowerEnumerationRestriction
@@ -42,66 +32,7 @@ open Sabrina.RoleChains (Chain ChainShape DependencyPath HasAcyclicDependencies
 open Sabrina.RoleChains.SimpleRoles (Reachable builtinRoles)
 open Sabrina.RoleChains.TransitivePaths (flipWord)
 
-/-! ### 1. Named Temporary Hypotheses -/
-
-/-- Temporary exclusion (fixed on `rules-model-search`): no `DisjointUnion` axiom in `o`
-    is headed by `owl:Thing` or `owl:Nothing`. Currently `Normalize.addAxiom` emits
-    `.lit h true` instead of `.top`/`.bottom`, violating `Concept.coreClasses`. -/
-def NoBuiltinDisjointUnion (o : Ontology) : Prop :=
-  ∀ h cs, .disjointUnion h cs ∈ o → h ≠ thing ∧ h ≠ nothing
-
-/-- Temporary exclusion (fixed on `rules-model-search`): no two list entries of `o`
-    define the same datatype IRI. Currently `Normalize.collectDefs` rejects repeated
-    identical `DatatypeDefinition` axioms even though OWL 2 treats axioms as a set. -/
-def NoDuplicateDatatypeDef (o : Ontology) : Prop :=
-  (o.filterMap fun | .datatypeDefinition d _ => some d | _ => none).Nodup
-
-/-- Every `xsd:pattern` facet bound decodes to a plain string accepted by
-    `Datatypes.parseCompleteRegex`. -/
-def PatternsReadableFacet (f : Facet) : Prop :=
-  f.name = xsd "pattern" →
-    ∃ pat re, decodeLiteral f.bound = some (.plainLiteral pat "") ∧
-      parseCompleteRegex pat = some re
-
-/-- Every `xsd:pattern` facet inside a `DataRange` is accepted by `parseCompleteRegex`. -/
-def PatternsReadableDataRange : DataRange → Prop
-  | .datatype _ | .oneOf _ => True
-  | .complement r => PatternsReadableDataRange r
-  | .intersection a b | .union a b =>
-      PatternsReadableDataRange a ∧ PatternsReadableDataRange b
-  | .restriction _ fs => ∀ f ∈ fs, PatternsReadableFacet f
-
-/-- Every `xsd:pattern` facet inside a `ClassExpr` is accepted by `parseCompleteRegex`. -/
-def PatternsReadableClassExpr : ClassExpr → Prop
-  | .named _ | .oneOf _ | .objectValue _ _ | .objectSelf _ | .dataValue _ _ => True
-  | .complement c | .objectSome _ c | .objectAll _ c
-  | .objectMin _ _ c | .objectMax _ _ c | .objectExact _ _ c =>
-      PatternsReadableClassExpr c
-  | .intersection a b | .union a b =>
-      PatternsReadableClassExpr a ∧ PatternsReadableClassExpr b
-  | .dataSome _ dr | .dataAll _ dr
-  | .dataMin _ _ dr | .dataMax _ _ dr | .dataExact _ _ dr =>
-      PatternsReadableDataRange dr
-
-/-- Every `xsd:pattern` facet inside an `Axiom` is accepted by `parseCompleteRegex`. -/
-def PatternsReadableAxiom : Axiom → Prop
-  | .subClassOf a b => PatternsReadableClassExpr a ∧ PatternsReadableClassExpr b
-  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
-      ∀ c ∈ cs, PatternsReadableClassExpr c
-  | .objectPropertyDomain _ c | .objectPropertyRange _ c
-  | .dataPropertyDomain _ c | .hasKey c _ _ | .classAssertion c _ =>
-      PatternsReadableClassExpr c
-  | .dataPropertyRange _ dr | .datatypeDefinition _ dr =>
-      PatternsReadableDataRange dr
-  | _ => True
-
-/-- Temporary hypothesis: every `xsd:pattern` value occurring in `o` is accepted by
-    `Datatypes.parseCompleteRegex`. This should disappear once `Datatypes.applicableFacet`
-    (in `datatypeMap`) checks `xsd:pattern` values. -/
-def PatternsReadable (o : Ontology) : Prop :=
-  ∀ ax ∈ o, PatternsReadableAxiom ax
-
-/-! ### 2. Datatype Definition Collection and Acyclic Unfolding -/
+/-! ### 1. Datatype Definition Collection and Acyclic Unfolding -/
 
 private theorem nodup_length_le_of_subset {α : Type} [BEq α] [LawfulBEq α] :
     ∀ {l₁ l₂ : List α}, l₁.Nodup → (∀ x ∈ l₁, x ∈ l₂) → l₁.length ≤ l₂.length
@@ -135,127 +66,133 @@ private theorem collectDefs_of_aux :
     ∀ (o : Ontology),
       (∀ d body, .datatypeDefinition d body ∈ o →
         d ≠ literalDatatype ∧ supportedDatatype d = false) →
-      NoDuplicateDatatypeDef o →
+      (∀ d b₁ b₂, .datatypeDefinition d b₁ ∈ o → .datatypeDefinition d b₂ ∈ o → b₁ = b₂) →
       ∃ defs, collectDefs o = some defs ∧
         (defs.map Prod.fst).Nodup ∧
         (∀ d body, defs.lookup d = some body ↔ .datatypeDefinition d body ∈ o)
   | [], _, _ =>
     ⟨[], rfl, List.nodup_nil, fun _ _ => by simp [List.lookup]⟩
-  | ax :: tail, hvalid, hdup => by
+  | ax :: tail, hvalid, huniq => by
     cases ax with
     | datatypeDefinition d' b' =>
-      have hdup' : d' ∉ (tail.filterMap fun | .datatypeDefinition d _ => some d | _ => none) ∧
-          NoDuplicateDatatypeDef tail := by
-        simpa [NoDuplicateDatatypeDef, List.filterMap_cons, List.nodup_cons] using hdup
       have hvalidTail : ∀ d body, .datatypeDefinition d body ∈ tail →
           d ≠ literalDatatype ∧ supportedDatatype d = false :=
         fun d b hm => hvalid d b (List.mem_cons_of_mem _ hm)
-      obtain ⟨tailDefs, ht, hnd, hmem⟩ := collectDefs_of_aux tail hvalidTail hdup'.2
+      have huniqTail : ∀ d b₁ b₂,
+          .datatypeDefinition d b₁ ∈ tail → .datatypeDefinition d b₂ ∈ tail → b₁ = b₂ :=
+        fun d b₁ b₂ h₁ h₂ => huniq d b₁ b₂ (List.mem_cons_of_mem _ h₁) (List.mem_cons_of_mem _ h₂)
+      obtain ⟨tailDefs, ht, hnd, hmem⟩ := collectDefs_of_aux tail hvalidTail huniqTail
       have hv' := hvalid d' b' (List.mem_cons_self ..)
       have hcond : (d' == literalDatatype || supportedDatatype d') = false := by
         simp [beq_false_of_ne hv'.1, hv'.2]
-      have hnotTail : ∀ b, .datatypeDefinition d' b ∉ tail := fun b hm =>
-        hdup'.1 (List.mem_filterMap.mpr ⟨.datatypeDefinition d' b, hm, rfl⟩)
-      have hnone : tailDefs.lookup d' = none := by
-        cases hl : tailDefs.lookup d' with
-        | none => rfl
-        | some b => exact (hnotTail b ((hmem d' b).mp hl)).elim
-      refine ⟨(d', b') :: tailDefs, ?_, ?_, ?_⟩
-      · simp [collectDefs, hcond, ht, hnone]
-      · rw [List.map_cons, List.nodup_cons]
-        refine ⟨fun hm => ?_, hnd⟩
-        have hs := lookup_isSome_iff_mem_keys.mpr hm
-        rw [hnone] at hs; cases hs
-      · intro d body
-        simp only [List.lookup, List.mem_cons]
-        by_cases hdd : d = d'
-        · subst hdd
-          simp only [beq_self_eq_true, Option.some.injEq, Axiom.datatypeDefinition.injEq,
-            true_and]
-          exact ⟨fun he => Or.inl he.symm,
-            fun h => h.elim Eq.symm (fun hm => (hnotTail body hm).elim)⟩
-        · have hb : (d == d') = false := beq_false_of_ne hdd
-          simp only [hb, Axiom.datatypeDefinition.injEq]
+      cases hlu : tailDefs.lookup d' with
+      | none =>
+        have hnotTail : ∀ b, .datatypeDefinition d' b ∉ tail := fun b hm => by
+          have hl := (hmem d' b).mpr hm
+          rw [hlu] at hl; cases hl
+        refine ⟨(d', b') :: tailDefs, ?_, ?_, ?_⟩
+        · simp [collectDefs, hcond, ht, hlu]
+        · rw [List.map_cons, List.nodup_cons]
+          refine ⟨fun hm => ?_, hnd⟩
+          have hs := lookup_isSome_iff_mem_keys.mpr hm
+          rw [hlu] at hs; cases hs
+        · intro d body
+          simp only [List.lookup, List.mem_cons]
+          by_cases hdd : d = d'
+          · subst hdd
+            simp only [beq_self_eq_true, Option.some.injEq, Axiom.datatypeDefinition.injEq,
+              true_and]
+            exact ⟨fun he => Or.inl he.symm,
+              fun h => h.elim Eq.symm (fun hm => (hnotTail body hm).elim)⟩
+          · have hb : (d == d') = false := beq_false_of_ne hdd
+            simp only [hb, Axiom.datatypeDefinition.injEq]
+            exact ⟨fun hl => Or.inr ((hmem d body).mp hl),
+              fun h => h.elim (fun ⟨he, _⟩ => (hdd he).elim) ((hmem d body).mpr)⟩
+      | some b =>
+        have hbMem : .datatypeDefinition d' b ∈ tail := (hmem d' b).mp hlu
+        have hbeq : b = b' :=
+          huniq d' b b' (List.mem_cons_of_mem _ hbMem) (List.mem_cons_self ..)
+        subst hbeq
+        refine ⟨tailDefs, ?_, hnd, ?_⟩
+        · simp [collectDefs, hcond, ht, hlu]
+        · intro d body
+          simp only [List.mem_cons, Axiom.datatypeDefinition.injEq]
           exact ⟨fun hl => Or.inr ((hmem d body).mp hl),
-            fun h => h.elim (fun ⟨he, _⟩ => (hdd he).elim) ((hmem d body).mpr)⟩
+            fun h => h.elim (fun ⟨hd, hb⟩ => by subst hd hb; exact hlu) ((hmem d body).mpr)⟩
     | _ =>
-      have hdupTail : NoDuplicateDatatypeDef tail := by
-        simpa [NoDuplicateDatatypeDef, List.filterMap_cons] using hdup
       have hvalidTail : ∀ d body, .datatypeDefinition d body ∈ tail →
           d ≠ literalDatatype ∧ supportedDatatype d = false :=
         fun d b hm => hvalid d b (List.mem_cons_of_mem _ hm)
-      obtain ⟨tailDefs, ht, hnd, hmem⟩ := collectDefs_of_aux tail hvalidTail hdupTail
+      have huniqTail : ∀ d b₁ b₂,
+          .datatypeDefinition d b₁ ∈ tail → .datatypeDefinition d b₂ ∈ tail → b₁ = b₂ :=
+        fun d b₁ b₂ h₁ h₂ => huniq d b₁ b₂ (List.mem_cons_of_mem _ h₁) (List.mem_cons_of_mem _ h₂)
+      obtain ⟨tailDefs, ht, hnd, hmem⟩ := collectDefs_of_aux tail hvalidTail huniqTail
       refine ⟨tailDefs, ?_, hnd, ?_⟩
       · simpa [collectDefs] using ht
       · intro d body
         rw [hmem d body, List.mem_cons]
         exact ⟨Or.inr, fun h => h.elim (fun he => by cases he) id⟩
 
-private theorem collectDefs_of_spec {o : Ontology}
-    (hdt : DatatypeRestrictions o) (hdup : NoDuplicateDatatypeDef o) :
+private theorem collectDefs_of_spec {o : Ontology} (hdt : DatatypeRestrictions o) :
     ∃ defs, collectDefs o = some defs ∧
       (defs.map Prod.fst).Nodup ∧
       (∀ d body, defs.lookup d = some body ↔ .datatypeDefinition d body ∈ o) := by
-  apply collectDefs_of_aux o _ hdup
-  intro d body hm
-  have hocc : DatatypeOccursIn d o := ⟨_, hm, Or.inl rfl⟩
-  rcases hdt.1 d hocc with ⟨_, _, hnd⟩ | ⟨_, _, hnd⟩ | ⟨hne, hnb, _⟩
-  · exact (hnd ⟨body, hm⟩).elim
-  · exact (hnd ⟨body, hm⟩).elim
-  · refine ⟨hne, ?_⟩
-    cases hs : supportedDatatype d with
-    | false => rfl
-    | true => exact (hnb ((inOWL2DatatypeMap_iff_builtin d).mpr hs)).elim
+  apply collectDefs_of_aux o
+  · intro d body hm
+    have hocc : DatatypeOccursIn d o := ⟨_, hm, Or.inl rfl⟩
+    rcases hdt.1 d hocc with ⟨_, _, hnd⟩ | ⟨_, _, hnd⟩ | ⟨hne, hnb, _⟩
+    · exact (hnd ⟨body, hm⟩).elim
+    · exact (hnd ⟨body, hm⟩).elim
+    · refine ⟨hne, ?_⟩
+      cases hs : supportedDatatype d with
+      | false => rfl
+      | true => exact (hnb ((inOWL2DatatypeMap_iff_builtin d).mpr hs)).elim
+  · intro d b₁ b₂ hm₁ hm₂
+    have hocc : DatatypeOccursIn d o := ⟨_, hm₁, Or.inl rfl⟩
+    rcases hdt.1 d hocc with ⟨_, _, hnd⟩ | ⟨_, _, hnd⟩ | ⟨_, _, dr, _, hsingle⟩
+    · exact (hnd ⟨b₁, hm₁⟩).elim
+    · exact (hnd ⟨b₁, hm₁⟩).elim
+    · exact (hsingle b₁ hm₁).trans (hsingle b₂ hm₂).symm
 
 private theorem expandOnce_preserves {defs : DatatypeDefs} {o : Ontology}
     (hvalDefs : ∀ d b, defs.lookup d = some b → ValidDataRange datatypeMap b)
-    (hpatDefs : ∀ d b, defs.lookup d = some b → PatternsReadableDataRange b)
     (hoccDefs : ∀ d b, defs.lookup d = some b →
       ∀ dt, DatatypeOccursInDataRange dt b → DatatypeOccursIn dt o) :
     ∀ (r : DataRange),
       ValidDataRange datatypeMap r →
-      PatternsReadableDataRange r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ValidDataRange datatypeMap (expandOnce defs r) ∧
-      PatternsReadableDataRange (expandOnce defs r) ∧
       (∀ dt, DatatypeOccursInDataRange dt (expandOnce defs r) → DatatypeOccursIn dt o)
-  | .datatype d, hv, hp, ho => by
+  | .datatype d, hv, ho => by
     simp only [expandOnce]
     cases hl : defs.lookup d with
-    | none => exact ⟨hv, hp, ho⟩
-    | some body => exact ⟨hvalDefs d body hl, hpatDefs d body hl, hoccDefs d body hl⟩
-  | .complement r, hv, hp, ho => expandOnce_preserves hvalDefs hpatDefs hoccDefs r hv hp ho
-  | .intersection a b, ⟨hva, hvb⟩, ⟨hpa, hpb⟩, ho => by
-    have ha := expandOnce_preserves hvalDefs hpatDefs hoccDefs a hva hpa
-      (fun dt h => ho dt (Or.inl h))
-    have hb := expandOnce_preserves hvalDefs hpatDefs hoccDefs b hvb hpb
-      (fun dt h => ho dt (Or.inr h))
-    exact ⟨⟨ha.1, hb.1⟩, ⟨ha.2.1, hb.2.1⟩, fun dt h => h.elim (ha.2.2 dt) (hb.2.2 dt)⟩
-  | .union a b, ⟨hva, hvb⟩, ⟨hpa, hpb⟩, ho => by
-    have ha := expandOnce_preserves hvalDefs hpatDefs hoccDefs a hva hpa
-      (fun dt h => ho dt (Or.inl h))
-    have hb := expandOnce_preserves hvalDefs hpatDefs hoccDefs b hvb hpb
-      (fun dt h => ho dt (Or.inr h))
-    exact ⟨⟨ha.1, hb.1⟩, ⟨ha.2.1, hb.2.1⟩, fun dt h => h.elim (ha.2.2 dt) (hb.2.2 dt)⟩
-  | .oneOf ls, hv, hp, ho => ⟨hv, hp, ho⟩
-  | .restriction t fs, hv, hp, ho => ⟨hv, hp, ho⟩
+    | none => exact ⟨hv, ho⟩
+    | some body => exact ⟨hvalDefs d body hl, hoccDefs d body hl⟩
+  | .complement r, hv, ho => expandOnce_preserves hvalDefs hoccDefs r hv ho
+  | .intersection a b, ⟨hva, hvb⟩, ho => by
+    have ha := expandOnce_preserves hvalDefs hoccDefs a hva (fun dt h => ho dt (Or.inl h))
+    have hb := expandOnce_preserves hvalDefs hoccDefs b hvb (fun dt h => ho dt (Or.inr h))
+    exact ⟨⟨ha.1, hb.1⟩, fun dt h => h.elim (ha.2 dt) (hb.2 dt)⟩
+  | .union a b, ⟨hva, hvb⟩, ho => by
+    have ha := expandOnce_preserves hvalDefs hoccDefs a hva (fun dt h => ho dt (Or.inl h))
+    have hb := expandOnce_preserves hvalDefs hoccDefs b hvb (fun dt h => ho dt (Or.inr h))
+    exact ⟨⟨ha.1, hb.1⟩, fun dt h => h.elim (ha.2 dt) (hb.2 dt)⟩
+  | .oneOf ls, hv, ho => ⟨hv, ho⟩
+  | .restriction t fs, hv, ho => ⟨hv, ho⟩
 
 private theorem expandRange_preserves {defs : DatatypeDefs} {o : Ontology}
     (hvalDefs : ∀ d b, defs.lookup d = some b → ValidDataRange datatypeMap b)
-    (hpatDefs : ∀ d b, defs.lookup d = some b → PatternsReadableDataRange b)
     (hoccDefs : ∀ d b, defs.lookup d = some b →
       ∀ dt, DatatypeOccursInDataRange dt b → DatatypeOccursIn dt o) :
     ∀ (k : Nat) (r : DataRange),
       ValidDataRange datatypeMap r →
-      PatternsReadableDataRange r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ValidDataRange datatypeMap (expandRange defs k r) ∧
-      PatternsReadableDataRange (expandRange defs k r) ∧
       (∀ dt, DatatypeOccursInDataRange dt (expandRange defs k r) → DatatypeOccursIn dt o)
-  | 0, _, hv, hp, ho => ⟨hv, hp, ho⟩
-  | k + 1, r, hv, hp, ho => by
-    have h1 := expandOnce_preserves hvalDefs hpatDefs hoccDefs r hv hp ho
-    exact expandRange_preserves hvalDefs hpatDefs hoccDefs k (expandOnce defs r) h1.1 h1.2.1 h1.2.2
+  | 0, _, hv, ho => ⟨hv, ho⟩
+  | k + 1, r, hv, ho => by
+    have h1 := expandOnce_preserves hvalDefs hoccDefs r hv ho
+    exact expandRange_preserves hvalDefs hoccDefs k (expandOnce defs r) h1.1 h1.2
 
 /-- A strictly descending chain of `k + 1` defined datatypes with respect to `ltD`,
     starting at a datatype occurring in `r`. -/
@@ -365,20 +302,18 @@ private theorem hasDefChain_expandRange {defs : DatatypeDefs} {o : Ontology}
     (hord : ∀ d b, defs.lookup d = some b → ∀ dt1, DatatypeOccursInDataRange dt1 b → ltD dt1 d)
     (hres : ∀ d, InOWL2DatatypeMap d → defs.lookup d = none)
     (hvalDefs : ∀ d b, defs.lookup d = some b → ValidDataRange datatypeMap b)
-    (hpatDefs : ∀ d b, defs.lookup d = some b → PatternsReadableDataRange b)
     (hoccDefs : ∀ d b, defs.lookup d = some b →
       ∀ dt, DatatypeOccursInDataRange dt b → DatatypeOccursIn dt o) :
     ∀ (k : Nat) (r : DataRange),
       ValidDataRange datatypeMap r →
-      PatternsReadableDataRange r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       hasDefinedDatatype defs (expandRange defs k r) = true →
       HasDefChain defs ltD k r
-  | 0, _, _, _, _, h => hasDefChain_zero h
-  | k + 1, r, hv, hp, ho, h => by
-    have h1 := expandOnce_preserves hvalDefs hpatDefs hoccDefs r hv hp ho
-    have ih := hasDefChain_expandRange htr hord hres hvalDefs hpatDefs hoccDefs k
-      (expandOnce defs r) h1.1 h1.2.1 h1.2.2 h
+  | 0, _, _, _, h => hasDefChain_zero h
+  | k + 1, r, hv, ho, h => by
+    have h1 := expandOnce_preserves hvalDefs hoccDefs r hv ho
+    have ih := hasDefChain_expandRange htr hord hres hvalDefs hoccDefs k
+      (expandOnce defs r) h1.1 h1.2 h
     exact hasDefChain_step htr hord hres r hv ih
 
 private theorem hasDefinedDatatype_expandRange_false {defs : DatatypeDefs} {o : Ontology}
@@ -388,11 +323,10 @@ private theorem hasDefinedDatatype_expandRange_false {defs : DatatypeDefs} {o : 
     (hord : ∀ d b, defs.lookup d = some b → ∀ dt1, DatatypeOccursInDataRange dt1 b → ltD dt1 d)
     (hres : ∀ d, InOWL2DatatypeMap d → defs.lookup d = none)
     (hvalDefs : ∀ d b, defs.lookup d = some b → ValidDataRange datatypeMap b)
-    (hpatDefs : ∀ d b, defs.lookup d = some b → PatternsReadableDataRange b)
     (hoccDefs : ∀ d b, defs.lookup d = some b →
       ∀ dt, DatatypeOccursInDataRange dt b → DatatypeOccursIn dt o)
     {k : Nat} (hk : defs.length ≤ k) {r : DataRange}
-    (hv : ValidDataRange datatypeMap r) (hp : PatternsReadableDataRange r)
+    (hv : ValidDataRange datatypeMap r)
     (ho : ∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) :
     hasDefinedDatatype defs (expandRange defs k r) = false := by
   cases h : hasDefinedDatatype defs (expandRange defs k r) with
@@ -400,7 +334,7 @@ private theorem hasDefinedDatatype_expandRange_false {defs : DatatypeDefs} {o : 
   | true =>
     exfalso
     obtain ⟨xs, hlen, hdef, _, hpw⟩ :=
-      hasDefChain_expandRange htr hord hres hvalDefs hpatDefs hoccDefs k r hv hp ho h
+      hasDefChain_expandRange htr hord hres hvalDefs hoccDefs k r hv ho h
     have hnd : xs.Nodup := hpw.imp fun {a b} (hne : ltD b a) (heq : a = b) =>
       hirr a (heq ▸ hne)
     have hsub : ∀ x ∈ xs, x ∈ defs.map Prod.fst :=
@@ -454,8 +388,7 @@ private theorem isWiderExactAtom_datatype_literal :
 
 private theorem isWider_restriction_of_valid {t : IRI} {fs : List Facet}
     (ht : InOWL2DatatypeMap t) (hne : fs ≠ [])
-    (hfs : ∀ f ∈ fs, ValidLiteral datatypeMap f.bound ∧ datatypeMap.validFacet t f)
-    (hpat : ∀ f ∈ fs, PatternsReadableFacet f) :
+    (hfs : ∀ f ∈ fs, ValidLiteral datatypeMap f.bound ∧ datatypeMap.validFacet t f) :
     isWiderDataRange (.restriction t fs) = true := by
   have hsup : supportedDatatype t = true := (inOWL2DatatypeMap_iff_builtin t).mp ht
   obtain ⟨dt, hfind⟩ := Option.isSome_iff_exists.mp hsup
@@ -580,36 +513,34 @@ private theorem isWider_restriction_of_valid {t : IRI} {fs : List Facet}
     refine ⟨(checkApplicableFacet_iff t f.name v).mpr happ, ?_⟩
     by_cases hfp : f.name = xsd "pattern"
     · simp only [hfp, beq_self_eq_true, ↓reduceIte]
-      obtain ⟨pat, re, hdec', hparse⟩ := hpat f hf hfp
-      rw [hdec] at hdec'; injection hdec' with hv; subst hv
-      simp [hparse]
+      obtain ⟨pat, rfl, hparse⟩ := applicableFacet_pattern_eq (hfp ▸ happ)
+      exact hparse
     · simp [beq_false_of_ne hfp]
 
 private theorem isWiderDataRange_of_valid :
     ∀ (r : DataRange),
       ValidDataRange datatypeMap r →
-      PatternsReadableDataRange r →
       NoDefinedLeaves r →
       isWiderDataRange r = true
-  | .datatype d, _, _, hnd => by
+  | .datatype d, _, hnd => by
     rcases hnd with rfl | hm
     · exact isWiderExactAtom_datatype_literal
     · exact isWiderExactAtom_datatype_of_inMap hm
-  | .complement r, hv, hp, hnd => isWiderDataRange_of_valid r hv hp hnd
-  | .intersection a b, ⟨hva, hvb⟩, ⟨hpa, hpb⟩, ⟨hna, hnb⟩ => by
-    simp [isWiderDataRange, isWiderDataRange_of_valid a hva hpa hna,
-      isWiderDataRange_of_valid b hvb hpb hnb]
-  | .union a b, ⟨hva, hvb⟩, ⟨hpa, hpb⟩, ⟨hna, hnb⟩ => by
-    simp [isWiderDataRange, isWiderDataRange_of_valid a hva hpa hna,
-      isWiderDataRange_of_valid b hvb hpb hnb]
-  | .oneOf ls, ⟨_, hls⟩, _, _ => by
+  | .complement r, hv, hnd => isWiderDataRange_of_valid r hv hnd
+  | .intersection a b, ⟨hva, hvb⟩, ⟨hna, hnb⟩ => by
+    simp [isWiderDataRange, isWiderDataRange_of_valid a hva hna,
+      isWiderDataRange_of_valid b hvb hnb]
+  | .union a b, ⟨hva, hvb⟩, ⟨hna, hnb⟩ => by
+    simp [isWiderDataRange, isWiderDataRange_of_valid a hva hna,
+      isWiderDataRange_of_valid b hvb hnb]
+  | .oneOf ls, ⟨_, hls⟩, _ => by
     simp only [isWiderDataRange, isWiderExactAtom, base_isWiderExactAtom, Bool.or_eq_true]
     refine Or.inl (Or.inl (List.all_eq_true.mpr fun l hl => ?_))
     obtain ⟨v, hv⟩ := (hls l hl).2
     change decodeLiteral l = some v at hv
     rw [hv]; rfl
-  | .restriction t fs, ⟨ht, hne, hfs⟩, hp, _ =>
-    isWider_restriction_of_valid ht hne hfs hp
+  | .restriction t fs, ⟨ht, hne, hfs⟩, _ =>
+    isWider_restriction_of_valid ht hne hfs
 
 /-! #### Preservation of `isWiderDataRange` under `lowerSmallRanges` -/
 
@@ -911,81 +842,78 @@ private def UnfoldedClassOK (o : Ontology) : ClassExpr → Prop
   | .dataValue _ l => (decodeLiteral l).isSome = true
 
 private theorem unfoldClassExpr_ok {o : Ontology} {defs : DatatypeDefs}
-    (hDR : ∀ r, ValidDataRange datatypeMap r → PatternsReadableDataRange r →
+    (hDR : ∀ r, ValidDataRange datatypeMap r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ∃ r', unfoldDataRange defs r = some r' ∧ isWiderDataRange r' = true) :
     ∀ (c : ClassExpr),
       ValidClassExpr datatypeMap c →
-      PatternsReadableClassExpr c →
       (∀ dt, DatatypeOccursInClassExpr dt c → DatatypeOccursIn dt o) →
       SimpleRolesInClassExpr o c →
       ∃ c', unfoldClassExpr defs c = some c' ∧ UnfoldedClassOK o c'
-  | .named _, _, _, _, _ => ⟨_, rfl, trivial⟩
-  | .oneOf _, _, _, _, _ => ⟨_, rfl, trivial⟩
-  | .objectValue _ _, _, _, _, _ => ⟨_, rfl, trivial⟩
-  | .objectSelf _, _, _, _, hs => ⟨_, rfl, hs⟩
-  | .complement c, hv, hp, ho, hs => by
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv hp ho hs
+  | .named _, _, _, _ => ⟨_, rfl, trivial⟩
+  | .oneOf _, _, _, _ => ⟨_, rfl, trivial⟩
+  | .objectValue _ _, _, _, _ => ⟨_, rfl, trivial⟩
+  | .objectSelf _, _, _, hs => ⟨_, rfl, hs⟩
+  | .complement c, hv, ho, hs => by
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv ho hs
     exact ⟨.complement c', by simp [unfoldClassExpr, hc'], hok⟩
-  | .intersection a b, ⟨hva, hvb⟩, ⟨hpa, hpb⟩, ho, ⟨hsa, hsb⟩ => by
-    obtain ⟨a', ha', hoka⟩ := unfoldClassExpr_ok hDR a hva hpa (fun dt h => ho dt (Or.inl h)) hsa
-    obtain ⟨b', hb', hokb⟩ := unfoldClassExpr_ok hDR b hvb hpb (fun dt h => ho dt (Or.inr h)) hsb
+  | .intersection a b, ⟨hva, hvb⟩, ho, ⟨hsa, hsb⟩ => by
+    obtain ⟨a', ha', hoka⟩ := unfoldClassExpr_ok hDR a hva (fun dt h => ho dt (Or.inl h)) hsa
+    obtain ⟨b', hb', hokb⟩ := unfoldClassExpr_ok hDR b hvb (fun dt h => ho dt (Or.inr h)) hsb
     exact ⟨.intersection a' b', by simp [unfoldClassExpr, ha', hb'], ⟨hoka, hokb⟩⟩
-  | .union a b, ⟨hva, hvb⟩, ⟨hpa, hpb⟩, ho, ⟨hsa, hsb⟩ => by
-    obtain ⟨a', ha', hoka⟩ := unfoldClassExpr_ok hDR a hva hpa (fun dt h => ho dt (Or.inl h)) hsa
-    obtain ⟨b', hb', hokb⟩ := unfoldClassExpr_ok hDR b hvb hpb (fun dt h => ho dt (Or.inr h)) hsb
+  | .union a b, ⟨hva, hvb⟩, ho, ⟨hsa, hsb⟩ => by
+    obtain ⟨a', ha', hoka⟩ := unfoldClassExpr_ok hDR a hva (fun dt h => ho dt (Or.inl h)) hsa
+    obtain ⟨b', hb', hokb⟩ := unfoldClassExpr_ok hDR b hvb (fun dt h => ho dt (Or.inr h)) hsb
     exact ⟨.union a' b', by simp [unfoldClassExpr, ha', hb'], ⟨hoka, hokb⟩⟩
-  | .objectSome r c, ⟨_, hv⟩, hp, ho, hs => by
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv hp ho hs
+  | .objectSome r c, ⟨_, hv⟩, ho, hs => by
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv ho hs
     exact ⟨.objectSome r c', by simp [unfoldClassExpr, hc'], hok⟩
-  | .objectAll r c, ⟨_, hv⟩, hp, ho, hs => by
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv hp ho hs
+  | .objectAll r c, ⟨_, hv⟩, ho, hs => by
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv ho hs
     exact ⟨.objectAll r c', by simp [unfoldClassExpr, hc'], hok⟩
-  | .objectMin n r c, ⟨_, hv⟩, hp, ho, ⟨hsr, hsc⟩ => by
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv hp ho hsc
+  | .objectMin n r c, ⟨_, hv⟩, ho, ⟨hsr, hsc⟩ => by
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv ho hsc
     exact ⟨.objectMin n r c', by simp [unfoldClassExpr, hc'], ⟨hsr, hok⟩⟩
-  | .objectMax n r c, ⟨_, hv⟩, hp, ho, ⟨hsr, hsc⟩ => by
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv hp ho hsc
+  | .objectMax n r c, ⟨_, hv⟩, ho, ⟨hsr, hsc⟩ => by
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv ho hsc
     exact ⟨.objectMax n r c', by simp [unfoldClassExpr, hc'], ⟨hsr, hok⟩⟩
-  | .objectExact n r c, ⟨_, hv⟩, hp, ho, ⟨hsr, hsc⟩ => by
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv hp ho hsc
+  | .objectExact n r c, ⟨_, hv⟩, ho, ⟨hsr, hsc⟩ => by
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv ho hsc
     exact ⟨.objectExact n r c', by simp [unfoldClassExpr, hc'], ⟨hsr, hok⟩⟩
-  | .dataSome dp dr, ⟨_, hv⟩, hp, ho, _ => by
-    obtain ⟨dr', hdr', hw⟩ := hDR dr hv hp ho
+  | .dataSome dp dr, ⟨_, hv⟩, ho, _ => by
+    obtain ⟨dr', hdr', hw⟩ := hDR dr hv ho
     exact ⟨.dataSome dp dr', by simp [unfoldClassExpr, hdr'], hw⟩
-  | .dataAll dp dr, ⟨_, hv⟩, hp, ho, _ => by
-    obtain ⟨dr', hdr', hw⟩ := hDR dr hv hp ho
+  | .dataAll dp dr, ⟨_, hv⟩, ho, _ => by
+    obtain ⟨dr', hdr', hw⟩ := hDR dr hv ho
     exact ⟨.dataAll dp dr', by simp [unfoldClassExpr, hdr'], hw⟩
-  | .dataMin n dp dr, ⟨_, hv⟩, hp, ho, _ => by
-    obtain ⟨dr', hdr', hw⟩ := hDR dr hv hp ho
+  | .dataMin n dp dr, ⟨_, hv⟩, ho, _ => by
+    obtain ⟨dr', hdr', hw⟩ := hDR dr hv ho
     exact ⟨.dataMin n dp dr', by simp [unfoldClassExpr, hdr'], hw⟩
-  | .dataMax n dp dr, ⟨_, hv⟩, hp, ho, _ => by
-    obtain ⟨dr', hdr', hw⟩ := hDR dr hv hp ho
+  | .dataMax n dp dr, ⟨_, hv⟩, ho, _ => by
+    obtain ⟨dr', hdr', hw⟩ := hDR dr hv ho
     exact ⟨.dataMax n dp dr', by simp [unfoldClassExpr, hdr'], hw⟩
-  | .dataExact n dp dr, ⟨_, hv⟩, hp, ho, _ => by
-    obtain ⟨dr', hdr', hw⟩ := hDR dr hv hp ho
+  | .dataExact n dp dr, ⟨_, hv⟩, ho, _ => by
+    obtain ⟨dr', hdr', hw⟩ := hDR dr hv ho
     exact ⟨.dataExact n dp dr', by simp [unfoldClassExpr, hdr'], hw⟩
-  | .dataValue dp l, ⟨_, _, ⟨v, hv⟩⟩, _, _, _ => by
+  | .dataValue dp l, ⟨_, _, ⟨v, hv⟩⟩, _, _ => by
     change decodeLiteral l = some v at hv
     exact ⟨.dataValue dp l, rfl, by change (decodeLiteral l).isSome = true; rw [hv]; rfl⟩
 
 private theorem mapM_unfoldClassExpr_ok {o : Ontology} {defs : DatatypeDefs}
-    (hDR : ∀ r, ValidDataRange datatypeMap r → PatternsReadableDataRange r →
+    (hDR : ∀ r, ValidDataRange datatypeMap r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ∃ r', unfoldDataRange defs r = some r' ∧ isWiderDataRange r' = true) :
     ∀ (cs : List ClassExpr),
       (∀ c ∈ cs, ValidClassExpr datatypeMap c) →
-      (∀ c ∈ cs, PatternsReadableClassExpr c) →
       (∀ c ∈ cs, ∀ dt, DatatypeOccursInClassExpr dt c → DatatypeOccursIn dt o) →
       (∀ c ∈ cs, SimpleRolesInClassExpr o c) →
       ∃ cs', cs.mapM (unfoldClassExpr defs) = some cs' ∧ ∀ c' ∈ cs', UnfoldedClassOK o c'
-  | [], _, _, _, _ => ⟨[], rfl, fun _ h => nomatch h⟩
-  | c :: rest, hv, hp, ho, hs => by
+  | [], _, _, _ => ⟨[], rfl, fun _ h => nomatch h⟩
+  | c :: rest, hv, ho, hs => by
     obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c (hv c (List.mem_cons_self ..))
-      (hp c (List.mem_cons_self ..)) (ho c (List.mem_cons_self ..)) (hs c (List.mem_cons_self ..))
+      (ho c (List.mem_cons_self ..)) (hs c (List.mem_cons_self ..))
     obtain ⟨rest', hrest', hokr⟩ := mapM_unfoldClassExpr_ok hDR rest
       (fun a ha => hv a (List.mem_cons_of_mem _ ha))
-      (fun a ha => hp a (List.mem_cons_of_mem _ ha))
       (fun a ha => ho a (List.mem_cons_of_mem _ ha))
       (fun a ha => hs a (List.mem_cons_of_mem _ ha))
     refine ⟨c' :: rest', by simp [List.mapM_cons, hc', hrest'], fun x hx => ?_⟩
@@ -996,8 +924,8 @@ private theorem mapM_unfoldClassExpr_ok {o : Ontology} {defs : DatatypeDefs}
 /-- Post-unfolding invariants of a non-`DatatypeDefinition` axiom coming from `o`. -/
 private def UnfoldedAxiomOK (o : Ontology) : Axiom → Prop
   | .subClassOf a b => UnfoldedClassOK o a ∧ UnfoldedClassOK o b
-  | .equivalentClasses cs | .disjointClasses cs => ∀ c ∈ cs, UnfoldedClassOK o c
-  | .disjointUnion h cs => h ≠ thing ∧ h ≠ nothing ∧ ∀ c ∈ cs, UnfoldedClassOK o c
+  | .equivalentClasses cs | .disjointClasses cs | .disjointUnion _ cs =>
+      ∀ c ∈ cs, UnfoldedClassOK o c
   | .subObjectProperty r s => .subObjectProperty r s ∈ o
   | .subObjectPropertyChain rs s => 2 ≤ rs.length ∧ .subObjectPropertyChain rs s ∈ o
   | .equivalentObjectProperties rs => .equivalentObjectProperties rs ∈ o
@@ -1017,39 +945,37 @@ private def UnfoldedAxiomOK (o : Ontology) : Axiom → Prop
   | .differentIndividuals _ | .objectAssertion _ _ _ | .negativeObjectAssertion _ _ _ => True
 
 private theorem unfoldAxiom_ok {o : Ontology} {defs : DatatypeDefs}
-    (hDR : ∀ r, ValidDataRange datatypeMap r → PatternsReadableDataRange r →
+    (hDR : ∀ r, ValidDataRange datatypeMap r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ∃ r', unfoldDataRange defs r = some r' ∧ isWiderDataRange r' = true)
-    (hdu : NoBuiltinDisjointUnion o)
     {ax : Axiom} (hmem : ax ∈ o)
-    (hv : ValidAxiom datatypeMap ax) (hp : PatternsReadableAxiom ax)
+    (hv : ValidAxiom datatypeMap ax)
     (hs : SimpleRolesInAxiom o ax) :
     ∃ opt, unfoldAxiom defs ax = some opt ∧ ∀ ax', opt = some ax' → UnfoldedAxiomOK o ax' := by
   cases ax with
   | datatypeDefinition _ _ => exact ⟨none, rfl, fun _ h => by cases h⟩
   | subClassOf a b =>
-    obtain ⟨a', ha', hoka⟩ := unfoldClassExpr_ok hDR a hv.1 hp.1
+    obtain ⟨a', ha', hoka⟩ := unfoldClassExpr_ok hDR a hv.1
       (fun dt h => ⟨_, hmem, Or.inl h⟩) hs.1
-    obtain ⟨b', hb', hokb⟩ := unfoldClassExpr_ok hDR b hv.2 hp.2
+    obtain ⟨b', hb', hokb⟩ := unfoldClassExpr_ok hDR b hv.2
       (fun dt h => ⟨_, hmem, Or.inr h⟩) hs.2
     exact ⟨some (.subClassOf a' b'), by simp [unfoldAxiom, ha', hb'],
       fun _ h => by injection h with h; subst h; exact ⟨hoka, hokb⟩⟩
   | equivalentClasses cs =>
-    obtain ⟨cs', hcs', hok⟩ := mapM_unfoldClassExpr_ok hDR cs hv.2 hp
+    obtain ⟨cs', hcs', hok⟩ := mapM_unfoldClassExpr_ok hDR cs hv.2
       (fun c hc dt h => ⟨_, hmem, c, hc, h⟩) hs
     exact ⟨some (.equivalentClasses cs'), by simp [unfoldAxiom, hcs'],
       fun _ h => by injection h with h; subst h; exact hok⟩
   | disjointClasses cs =>
-    obtain ⟨cs', hcs', hok⟩ := mapM_unfoldClassExpr_ok hDR cs hv.2 hp
+    obtain ⟨cs', hcs', hok⟩ := mapM_unfoldClassExpr_ok hDR cs hv.2
       (fun c hc dt h => ⟨_, hmem, c, hc, h⟩) hs
     exact ⟨some (.disjointClasses cs'), by simp [unfoldAxiom, hcs'],
       fun _ h => by injection h with h; subst h; exact hok⟩
   | disjointUnion h cs =>
-    obtain ⟨cs', hcs', hok⟩ := mapM_unfoldClassExpr_ok hDR cs hv.2.2 hp
+    obtain ⟨cs', hcs', hok⟩ := mapM_unfoldClassExpr_ok hDR cs hv.2.2
       (fun c hc dt h => ⟨_, hmem, c, hc, h⟩) hs
-    have ⟨hT, hN⟩ := hdu h cs hmem
     exact ⟨some (.disjointUnion h cs'), by simp [unfoldAxiom, hcs'],
-      fun _ e => by injection e with e; subst e; exact ⟨hT, hN, hok⟩⟩
+      fun _ e => by injection e with e; subst e; exact hok⟩
   | subObjectProperty r s =>
     exact ⟨some _, rfl, fun _ e => by injection e with e; subst e; exact hmem⟩
   | subObjectPropertyChain rs s =>
@@ -1061,11 +987,11 @@ private theorem unfoldAxiom_ok {o : Ontology} {defs : DatatypeDefs}
   | inverseObjectProperties r s =>
     exact ⟨some _, rfl, fun _ e => by injection e with e; subst e; exact hmem⟩
   | objectPropertyDomain r c =>
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.2 hp (fun dt h => ⟨_, hmem, h⟩) hs
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.2 (fun dt h => ⟨_, hmem, h⟩) hs
     exact ⟨some (.objectPropertyDomain r c'), by simp [unfoldAxiom, hc'],
       fun _ e => by injection e with e; subst e; exact hok⟩
   | objectPropertyRange r c =>
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.2 hp (fun dt h => ⟨_, hmem, h⟩) hs
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.2 (fun dt h => ⟨_, hmem, h⟩) hs
     exact ⟨some (.objectPropertyRange r c'), by simp [unfoldAxiom, hc'],
       fun _ e => by injection e with e; subst e; exact hok⟩
   | functionalObjectProperty r =>
@@ -1081,19 +1007,19 @@ private theorem unfoldAxiom_ok {o : Ontology} {defs : DatatypeDefs}
   | transitiveObjectProperty r =>
     exact ⟨some _, rfl, fun _ e => by injection e with e; subst e; exact hmem⟩
   | dataPropertyDomain dp c =>
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.2 hp (fun dt h => ⟨_, hmem, h⟩) hs
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.2 (fun dt h => ⟨_, hmem, h⟩) hs
     exact ⟨some (.dataPropertyDomain dp c'), by simp [unfoldAxiom, hc'],
       fun _ e => by injection e with e; subst e; exact hok⟩
   | dataPropertyRange dp dr =>
-    obtain ⟨dr', hdr', hw⟩ := hDR dr hv.2 hp (fun dt h => ⟨_, hmem, h⟩)
+    obtain ⟨dr', hdr', hw⟩ := hDR dr hv.2 (fun dt h => ⟨_, hmem, h⟩)
     exact ⟨some (.dataPropertyRange dp dr'), by simp [unfoldAxiom, hdr'],
       fun _ e => by injection e with e; subst e; exact hw⟩
   | hasKey c rs ds =>
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.1 hp (fun dt h => ⟨_, hmem, h⟩) hs
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.1 (fun dt h => ⟨_, hmem, h⟩) hs
     exact ⟨some (.hasKey c' rs ds), by simp [unfoldAxiom, hc'],
       fun _ e => by injection e with e; subst e; exact hok⟩
   | classAssertion c a =>
-    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.1 hp (fun dt h => ⟨_, hmem, h⟩) hs
+    obtain ⟨c', hc', hok⟩ := unfoldClassExpr_ok hDR c hv.1 (fun dt h => ⟨_, hmem, h⟩) hs
     exact ⟨some (.classAssertion c' a), by simp [unfoldAxiom, hc'],
       fun _ e => by injection e with e; subst e; exact hok⟩
   | dataAssertion dp a l =>
@@ -1112,11 +1038,10 @@ private theorem unfoldAxiom_ok {o : Ontology} {defs : DatatypeDefs}
     exact ⟨some _, rfl, fun _ e => by injection e with e; subst e; trivial⟩
 
 private theorem mapM_unfoldAxiom_ok {o : Ontology} {defs : DatatypeDefs}
-    (hDR : ∀ r, ValidDataRange datatypeMap r → PatternsReadableDataRange r →
+    (hDR : ∀ r, ValidDataRange datatypeMap r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ∃ r', unfoldDataRange defs r = some r' ∧ isWiderDataRange r' = true)
-    (hdu : NoBuiltinDisjointUnion o)
-    (hv : StructurallyValid datatypeMap o) (hp : PatternsReadable o)
+    (hv : StructurallyValid datatypeMap o)
     (hs : SimpleRoleRestrictions o) :
     ∀ (xs : Ontology), (∀ ax ∈ xs, ax ∈ o) →
       ∃ opts, xs.mapM (unfoldAxiom defs) = some opts ∧
@@ -1124,8 +1049,8 @@ private theorem mapM_unfoldAxiom_ok {o : Ontology} {defs : DatatypeDefs}
   | [], _ => ⟨[], rfl, fun _ h => nomatch h⟩
   | ax :: rest, hsub => by
     have hmem : ax ∈ o := hsub ax (List.mem_cons_self ..)
-    obtain ⟨opt, hopt, hok⟩ := unfoldAxiom_ok hDR hdu hmem (hv ax hmem) (hp ax hmem) (hs ax hmem)
-    obtain ⟨opts, hopts, hokr⟩ := mapM_unfoldAxiom_ok hDR hdu hv hp hs rest
+    obtain ⟨opt, hopt, hok⟩ := unfoldAxiom_ok hDR hmem (hv ax hmem) (hs ax hmem)
+    obtain ⟨opts, hopts, hokr⟩ := mapM_unfoldAxiom_ok hDR hv hs rest
       (fun a ha => hsub a (List.mem_cons_of_mem _ ha))
     refine ⟨opt :: opts, by simp [List.mapM_cons, hopt, hopts], fun ax' hax' => ?_⟩
     rcases opt with _ | a
@@ -1485,14 +1410,11 @@ private theorem addAxiom_ok {o : Ontology} {p : Problem} (hp : ProblemOK o p)
         conceptOK_bottom o⟩
     · exact hp.tbox q hold
   | disjointUnion h cs =>
-    have hlitOK : ConceptOK o (normClassExpr (.named h)) := by
-      rw [show normClassExpr (.named h) = .lit h true by simp [normClassExpr, hax.1, hax.2.1]]
-      exact ⟨by simp [Concept.coreClasses, isCoreClassIRI, hax.1, hax.2.1],
-        (fun _ hm => nomatch hm), (fun _ hm => nomatch hm), (fun _ hm => nomatch hm)⟩
+    have hlitOK : ConceptOK o (normClassExpr (.named h)) := normClassExpr_ok (.named h) trivial
     have hncsOK : ∀ nc ∈ cs.map normClassExpr, ConceptOK o nc := by
       intro nc hnc
       obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hnc
-      exact normClassExpr_ok c (hax.2.2 c hc)
+      exact normClassExpr_ok c (hax c hc)
     refine ⟨_, rfl, { hp with tbox := fun q hq => ?_ }⟩
     simp only [List.mem_cons, List.mem_append] at hq
     rcases hq with ((rfl | hsub) | hdisj) | hold
@@ -1902,21 +1824,15 @@ private theorem lookup_of_mem_nodup :
       exact lookup_of_mem_nodup hndRest hm'
 
 /-- Every ontology satisfying the independent regular W3C OWL 2 DL specification
-    `OWL2DLRegular datatypeMap o` (plus the three named temporary hypotheses) is
-    admitted by SABRINA's exact SROIQD decision procedure (`Classification.Admitted`). -/
-theorem admitted_of_spec {o : Ontology}
-    (hspec : OWL2DLRegular datatypeMap o)
-    (hdu : NoBuiltinDisjointUnion o)
-    (hdup : NoDuplicateDatatypeDef o)
-    (hpat : PatternsReadable o) :
+    `OWL2DLRegular datatypeMap o` is admitted by SABRINA's exact SROIQD decision
+    procedure (`Classification.Admitted`). -/
+theorem admitted_of_spec {o : Ontology} (hspec : OWL2DLRegular datatypeMap o) :
     Admitted o := by
   obtain ⟨hstr, _, hdt, hsim, hreg, _⟩ := hspec
-  obtain ⟨defs, hcollect, hndDefs, hmemDefs⟩ := collectDefs_of_spec hdt hdup
+  obtain ⟨defs, hcollect, hndDefs, hmemDefs⟩ := collectDefs_of_spec hdt
   obtain ⟨ltD, hirrD, htrD, hordD⟩ := hdt.2
   have hvalDefs : ∀ d b, defs.lookup d = some b → ValidDataRange datatypeMap b :=
     fun d b hl => (hstr _ ((hmemDefs d b).mp hl)).2
-  have hpatDefs : ∀ d b, defs.lookup d = some b → PatternsReadableDataRange b :=
-    fun d b hl => hpat _ ((hmemDefs d b).mp hl)
   have hoccDefs : ∀ d b, defs.lookup d = some b →
       ∀ dt, DatatypeOccursInDataRange dt b → DatatypeOccursIn dt o :=
     fun d b hl dt hocc => ⟨_, (hmemDefs d b).mp hl, Or.inr hocc⟩
@@ -1938,19 +1854,18 @@ theorem admitted_of_spec {o : Ontology}
     intro ⟨d, b⟩ hdb
     have hlu : defs.lookup d = some b := lookup_of_mem_nodup hndDefs hdb
     exact hasDefinedDatatype_expandRange_false hirrD htrD hordDefs hresDefs
-      hvalDefs hpatDefs hoccDefs (Nat.le_refl _)
-      (hvalDefs d b hlu) (hpatDefs d b hlu) (hoccDefs d b hlu)
-  have hDR : ∀ r, ValidDataRange datatypeMap r → PatternsReadableDataRange r →
+      hvalDefs hoccDefs (Nat.le_refl _) (hvalDefs d b hlu) (hoccDefs d b hlu)
+  have hDR : ∀ r, ValidDataRange datatypeMap r →
       (∀ dt, DatatypeOccursInDataRange dt r → DatatypeOccursIn dt o) →
       ∃ r', unfoldDataRange defs r = some r' ∧ isWiderDataRange r' = true := by
-    intro r hv hp ho
+    intro r hv ho
     have hnd := hasDefinedDatatype_expandRange_false hirrD htrD hordDefs hresDefs
-      hvalDefs hpatDefs hoccDefs (Nat.le_succ defs.length) hv hp ho
-    have hpres := expandRange_preserves hvalDefs hpatDefs hoccDefs (defs.length + 1) r hv hp ho
-    have hleaves := noDefinedLeaves_of_hasDefined_false hdt hmemDefs _ hnd hpres.2.2
+      hvalDefs hoccDefs (Nat.le_succ defs.length) hv ho
+    have hpres := expandRange_preserves hvalDefs hoccDefs (defs.length + 1) r hv ho
+    have hleaves := noDefinedLeaves_of_hasDefined_false hdt hmemDefs _ hnd hpres.2
     refine ⟨expandRange defs (defs.length + 1) r, by simp [unfoldDataRange, hnd],
-      isWiderDataRange_of_valid _ hpres.1 hpres.2.1 hleaves⟩
-  obtain ⟨opts, hopts, hokOpts⟩ := mapM_unfoldAxiom_ok hDR hdu hstr hpat hsim o (fun _ h => h)
+      isWiderDataRange_of_valid _ hpres.1 hleaves⟩
+  obtain ⟨opts, hopts, hokOpts⟩ := mapM_unfoldAxiom_ok hDR hstr hsim o (fun _ h => h)
   obtain ⟨p, hnorm, hpok⟩ := foldlM_addAxiom_ok (opts.filterMap id) (problemOK_empty o) hokOpts
   have hnormDefs : normalizeWithDefs o = some (defs, p) := by
     simp only [normalizeWithDefs, unfoldOntology, hcollect, hacycDefs, ↓reduceIte,

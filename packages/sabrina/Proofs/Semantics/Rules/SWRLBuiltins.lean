@@ -274,9 +274,13 @@ theorem builtinToDataRange_real_iff (i : Interpretation realDatatypeMap)
           split at h <;> try contradiction
           split at h <;> try contradiction
           rename_i pat hp
+          split at h <;> try contradiction
+          rename_i hpat
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj h)
-          have ha : applicableFacet (xsd "string") (xsd "pattern") (.plainLiteral pat "") :=
-            (checkApplicableFacet_iff _ _ _).mp rfl
+          have ha : applicableFacet (xsd "string") (xsd "pattern") (.plainLiteral pat "") := by
+            have hfind : findDatatype (xsd "string") = some (.str .string) := rfl
+            apply (checkApplicableFacet_iff _ _ _).mp
+            simpa [checkApplicableFacet, hfind] using hpat
           simpa [atomHolds, evalDArg, realBuiltinSem, he, hn, hord, hm] using
             stringFacetRelation_iff i (σD _) hp ha
         · rename_i hm

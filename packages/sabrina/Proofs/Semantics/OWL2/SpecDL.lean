@@ -567,6 +567,22 @@ theorem neg_invalid_facet_langRange_on_string :
   simp [datatypeMap, Datatypes.applicableFacet, Datatypes.findDatatype,
     Datatypes.owlRational, Datatypes.owlReal, xsd, rdf] at happ
 
+/-- Violates §7.5 / XSD 1.1 Appendix G: any malformed `xsd:pattern` regex
+(`parseCompleteRegex pat = none`) is not in the facet space of `xsd:string`. -/
+theorem neg_invalid_pattern {pat : String} (hbad : Datatypes.parseCompleteRegex pat = none) :
+    ¬ OWL2DL datatypeMap
+      [.dataPropertyRange (ex "d1")
+        (.restriction (xsd "string") [⟨xsd "pattern", ⟨pat, xsd "string"⟩⟩])] := by
+  intro h
+  have hf := (h.1 _ (List.mem_cons_self ..)).2.2.2 _ (List.mem_cons_self ..)
+  obtain ⟨_, v, hv, happ⟩ := hf.2
+  have hfind : Datatypes.findDatatype (xsd "string") = some (.str .string) := rfl
+  change Datatypes.decodeLiteral _ = some v at hv
+  simp only [Datatypes.decodeLiteral, hfind, Option.bind_some, Datatypes.Datatype.parse,
+    Option.ite_none_right_eq_some, Option.some.injEq] at hv
+  obtain ⟨_, rfl⟩ := hv
+  simp [datatypeMap, Datatypes.applicableFacet, hfind, hbad] at happ
+
 /-! #### 4.3 Grammar Arities (§§7–9, §13.2) -/
 
 /-- Violates §7.4: `DataOneOf` requires at least 1 literal. -/
