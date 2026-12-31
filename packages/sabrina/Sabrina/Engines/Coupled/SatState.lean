@@ -1459,6 +1459,25 @@ private def stepOneChainEntry (c : CoreTBox p) (sctx : CoupledSearchCtx) (auto :
       st := enqueueChainPid st stride pid u q'
   return (st, added)
 
+/-- Enqueue all chain-universal pairs arriving at local node `u` over inverse role `a` from active
+    `.satNode v`, scanning `ctx.stChainAlls[v]` and `ctx.visByNode[v]` directly via `autoStepAt`
+    without materializing a per-node `satChainInByRole` table. -/
+private def enqueueSatChainIn (sctx : CoupledSearchCtx) (auto : RoleAuto) (stride : Nat)
+    (st0 : SatState) (v a u : Nat) : SatState := Id.run do
+  if !sctx.satActive.getD v false then return st0
+  let mut st := st0
+  for (ρ', g') in sctx.ctx.stChainAlls.getD v #[] do
+    let q0 := auto.init.getD ρ' 0
+    if let some q' := sctx.autoStepAt auto q0 a then
+      st := enqueueChainPG st stride ρ' g' u q'
+  let gStride := sctx.ctx.visNodeStrideG
+  let qStride := sctx.ctx.visNodeStrideQ
+  for x in sctx.ctx.visByNode.getD v #[] do
+    let (ρ', g', q) := unpackVisNode gStride qStride x
+    if let some q' := sctx.autoStepAt auto q a then
+      st := enqueueChainPG st stride ρ' g' u q'
+  return st
+
 /-- Tail-recursive drain for Step 8 `chainQueue` (zero `repeatM_erased` closure allocation). -/
 private partial def drainChainQueue (c : CoreTBox p) (sctx : CoupledSearchCtx) (auto : RoleAuto)
     (stride head : Nat) (st : SatState) (added : Bool) : SatState × Bool :=
@@ -1569,9 +1588,7 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
         for e in st.out[u]! do
           if let .satNode v := e.target then
             let a := sctx.ix.inverse.getD e.role e.role
-            for (q', pairsSlice) in (sctx.satChainInByRole.getD v {}).getD a #[] do
-              for (ρ', g') in pairsSlice do
-                st := enqueueChainPG st stride ρ' g' u q'
+            st := enqueueSatChainIn sctx auto stride st v a u
     else
       for (uRaw, ρ', g') in newAlls do
         let u := st.findRoot uRaw
@@ -1622,9 +1639,7 @@ partial def SatState.propagate (c : CoreTBox p) (sctx : CoupledSearchCtx) (s0 : 
                   break
           if !materialized then
             let a := sctx.ix.inverse.getD role role
-            for (q', pairsSlice) in (sctx.satChainInByRole.getD v {}).getD a #[] do
-              for (ρ', g') in pairsSlice do
-                st := enqueueChainPG st stride ρ' g' u q'
+            st := enqueueSatChainIn sctx auto stride st v a u
     if !st.chainQueue.isEmpty && !st.clashed then
       let (st', chAdd) := drainChainQueue c sctx auto stride 0 st chainAdded
       st := st'

@@ -98,8 +98,11 @@ structure CoupledSearchCtx where
   satActive : Array Bool                                 -- isActiveB st crit v
   -- Precomputed per-sat-node backward-universal list `(ρ', g')` for fast graft checks
   satBackAlls : Array (Std.HashMap Nat (Array Nat))
-  satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := #[] -- v ↦ (stepRole ↦ #[(q', #[(ρ', g')])])
   relStepsByRole : Std.HashMap Nat (Array (Nat × Nat)) := {} -- stepRole ↦ #[(q, q')] for q ∈ ctx.relStates
+  /-- Flat O(1) transition table for `ctx.auto?` (`q * autoNumRoles + r ↦ q' + 1`, 0 = none),
+      when `numStates * numRoles ≤ 2_000_000`; empty otherwise. -/
+  autoNumRoles : Nat := 0
+  autoStepFlat : Array Nat := #[]
   hasAnyNom : Bool := false
   hasMultiMin : Bool := false
   /-- How many labels a search may add for one unit of its budget, besides the unit of every step; 0: they are free.
@@ -415,7 +418,8 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
         unsupByNegRhs.contains k || unsupAllByNegFiller.contains k || tboxAllByNegFiller.contains k || tboxConjByNegRhs.contains k
       let dataAnteByProp : Std.HashMap IRI (Array Nat) := buildDataAnteByProp t ctx.dataAnte
       let dataSupersMap : Std.HashMap IRI (List IRI) := buildDataSupersMap p
-      let asserted : Std.HashSet Nat := dataAssByNom.fold (init := {}) fun m _ ks => ks.foldl (fun m k => m.insert k.1) m
+      let asserted : Std.HashSet Nat := dataAssByNom.fold (init := {}) fun m _ (ks : Array (Nat × Nat × Bool)) =>
+        ks.foldl (fun m (k : Nat × Nat × Bool) => m.insert k.1) m
       let dataGroups := DataGroups.build p t.concepts asserted
       let (inAnyDisj, hasNomInDisj) : Array Bool × Bool := Id.run do
         let mut arr := Array.replicate csz false
@@ -476,63 +480,24 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
       for tk in tasks do
         for mp in tk.get do merged := merged.push mp
       return merged
-  let satChainInByRole : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) :=
-    match ctx.auto? with
-    | none => #[]
-    | some auto =>
-      let buildRange := fun (lo hi : Nat) => Id.run do
-        let mut out : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := Array.mkEmpty (hi - lo)
-        for v in [lo:hi] do
-          let allsV := ctx.stChainAlls.getD v #[]
-          let visV := ctx.visByNode.getD v #[]
-          if !satActive.getD v false || (allsV.isEmpty && visV.isEmpty) then
-            out := out.push {}
-          else
-            -- Group all `(ρ', g')` on `v` by their current automaton state `q` first so we expand
-            -- `auto.stepList[q]` once per distinct state `q` instead of once per `(ρ', g')` pair.
-            let mut qIdx : Std.HashMap Nat Nat := {}
-            let mut qStates : Array Nat := #[]
-            let mut qPairs : Array (Array (Nat × Nat)) := #[]
-            for (ρ', g') in allsV do
-              let q0 := auto.init.getD ρ' 0
-              match qIdx[q0]? with
-              | some qi => qPairs := qPairs.modify qi (·.push (ρ', g'))
-              | none =>
-                let qi := qStates.size
-                qIdx := qIdx.insert q0 qi
-                qStates := qStates.push q0
-                qPairs := qPairs.push #[(ρ', g')]
-            for x in visV do
-              let (ρ', g', q) := unpackVisNode ctx.visNodeStrideG ctx.visNodeStrideQ x
-              match qIdx[q]? with
-              | some qi => qPairs := qPairs.modify qi (·.push (ρ', g'))
-              | none =>
-                let qi := qStates.size
-                qIdx := qIdx.insert q qi
-                qStates := qStates.push q
-                qPairs := qPairs.push #[(ρ', g')]
-            let mut byRole : Std.HashMap Nat (Array (Nat × Array (Nat × Nat))) := {}
-            for qi in [0:qStates.size] do
-              let q := qStates[qi]!
-              let pairs := qPairs[qi]!
-              for (a, q') in auto.stepList.getD q #[] do
-                byRole := mapPushArr byRole a (q', pairs)
-            out := out.push byRole
-        return out
-      if n < 1024 then buildRange 0 n
-      else Id.run do
-        let chunks := 8
-        let sz := (n + chunks - 1) / chunks
-        let mut tasks : Array (Task (Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))))) := #[]
-        for k in [0:chunks] do
-          let lo := k * sz
-          let hi := min n (lo + sz)
-          if lo < hi then
-            tasks := tasks.push (Task.spawn fun _ => buildRange lo hi)
-        let mut merged : Array (Std.HashMap Nat (Array (Nat × Array (Nat × Nat)))) := Array.mkEmpty n
-        for tk in tasks do
-          for mp in tk.get do merged := merged.push mp
-        return merged
+  let autoNumRoles := ix.superRoles.size
+  let autoStepFlat : Array Nat :=
+    match baseSctx? with
+    | some b => b.autoStepFlat
+    | none =>
+      match ctx.auto? with
+      | none => #[]
+      | some auto =>
+        let stride := max 1 auto.numStates
+        if autoNumRoles > 0 && stride * autoNumRoles ≤ 2_000_000 then Id.run do
+          let mut arr := Array.replicate (stride * autoNumRoles) 0
+          for q in [0:stride] do
+            let base := q * autoNumRoles
+            for (a, q') in auto.step.getD q {} do
+              if a < autoNumRoles then
+                arr := arr.set! (base + a) (q' + 1)
+          return arr
+        else #[]
   let origN := origNodeCount?.getD st.rep.size
   let origOf := origNodeOf?.getD st.nodeOf
   let topLab : Std.HashSet Nat := match ctx.topOpt with
@@ -582,7 +547,7 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     irrefByRole, asymByRole, disjByRole, refArr,
     classAssByNom, sameIndByNom, diffIndByNom,
     objAssByNom, objAssByTgt, negObjByRole, dataAssByNom, dataAnteByProp, dataSupersMap, dataGroups,
-    satActive, satBackAlls, satChainInByRole, relStepsByRole,
+    satActive, satBackAlls, relStepsByRole, autoNumRoles, autoStepFlat,
     hasAnyNom, hasMultiMin,
     tboxByRhs, unsupEntries, unsupDuals, isPoolSafeFiller, hubSatNode?, hubSatNodes,
     unsupByNegRhs, unsupAllByNegFiller, tboxAllByNegFiller, tboxConjByNegRhs, conjIndex, isNegRhs,
@@ -591,6 +556,15 @@ def buildCoupledSearchCtx (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (c
     satTransferOpen := buildSatTransferOpen st crit (origNodeOf?.getD st.nodeOf)
       (origNodeCount?.getD st.rep.size)
   }
+
+/-- O(1) flat automaton transition lookup (`(auto.step.getD q {})[r]?`), falling back to the
+    `HashMap` when `autoStepFlat` was skipped for very large `numStates * numRoles`. -/
+@[inline] def CoupledSearchCtx.autoStepAt (sctx : CoupledSearchCtx) (auto : RoleAuto)
+    (q r : Nat) : Option Nat :=
+  if !sctx.autoStepFlat.isEmpty && r < sctx.autoNumRoles then
+    let v1 := sctx.autoStepFlat.getD (q * sctx.autoNumRoles + r) 0
+    if v1 == 0 then none else some (v1 - 1)
+  else (auto.step.getD q {})[r]?
 
 /-- The conjunctive axioms whose right side a node refuses by its label `nr`, without those that cannot say anything
 about a node with `labels`. A node with few labels does not read them all: `ore_ont_10080` has 22,000 disjoint pairs. -/
