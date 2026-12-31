@@ -913,4 +913,248 @@ theorem beside_of_entailsWithRules (hT : ∀ t, kT t = true → realDatatypeMap.
 
 end Rules
 
+/-! ## 6. Clearing individual-defined classes -/
+
+section Clearable
+
+private theorem atLeast_congr {α : Type} {p q : α → Prop} (h : ∀ x, p x ↔ q x) (n : Nat) :
+    AtLeast n p ↔ AtLeast n q :=
+  ⟨fun ⟨xs, hl, hn, hp⟩ => ⟨xs, hl, hn, fun x hx => (h x).mp (hp x hx)⟩,
+   fun ⟨xs, hl, hn, hq⟩ => ⟨xs, hl, hn, fun x hx => (h x).mpr (hq x hx)⟩⟩
+
+/-- The interpretation `i` with every class in `E` cleared to empty. -/
+def clearClasses (E : List IRI) (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) : Interpretation d where
+  Object := i.Object
+  objectNonempty := i.objectNonempty
+  Data := i.Data
+  dataNonempty := i.dataNonempty
+  embedValue := i.embedValue
+  embedValue_injective := i.embedValue_injective
+  classes c x := c ∉ E ∧ i.classes c x
+  objectProperties := i.objectProperties
+  dataProperties := i.dataProperties
+  individuals := i.individuals
+  datatypes := i.datatypes
+  literalValue := i.literalValue
+  lexicalAgreement := i.lexicalAgreement
+  named := i.named
+  namedIndividual := i.namedIndividual
+  thingExt x := ⟨fun h => (hE thing h).1 rfl, i.thingExt x⟩
+  nothingExt x h := i.nothingExt x h.2
+  topObjectExt := i.topObjectExt
+  bottomObjectExt := i.bottomObjectExt
+  topDataExt := i.topDataExt
+  bottomDataExt := i.bottomDataExt
+  literalDatatypeExt := i.literalDatatypeExt
+  datatypeAgreement := i.datatypeAgreement
+
+theorem dataHolds_clearClasses {E : List IRI} (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) (t : DataRange) (y : i.Data) :
+    dataHolds (clearClasses E hE i) y t ↔ dataHolds i y t := by
+  induction t generalizing y with
+  | datatype _ => exact Iff.rfl
+  | complement _ ih => exact not_congr (ih y)
+  | intersection _ _ iha ihb => exact and_congr (iha y) (ihb y)
+  | union _ _ iha ihb => exact or_congr (iha y) (ihb y)
+  | oneOf _ => exact Iff.rfl
+  | restriction _ _ => exact Iff.rfl
+
+theorem rolePath_clearClasses {E : List IRI} (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) (rs : List ObjectProperty) (x y : i.Object) :
+    rolePath (clearClasses E hE i) rs x y ↔ rolePath i rs x y := by
+  induction rs generalizing x with
+  | nil => exact Iff.rfl
+  | cons r rs ih => exact exists_congr fun z => and_congr_right fun _ => ih z
+
+theorem classHolds_clearClasses {E : List IRI} (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) :
+    ∀ c, classAvoids E c = true → ∀ x, classHolds (clearClasses E hE i) x c ↔ classHolds i x c := by
+  intro c
+  induction c with
+  | named n =>
+    intro h x
+    simp [classAvoids] at h
+    exact ⟨fun hx => hx.2, fun hx => ⟨h, hx⟩⟩
+  | complement c ih =>
+    intro h x
+    exact not_congr (ih h x)
+  | intersection a b iha ihb =>
+    intro h x
+    simp only [classAvoids, Bool.and_eq_true] at h
+    exact and_congr (iha h.1 x) (ihb h.2 x)
+  | union a b iha ihb =>
+    intro h x
+    simp only [classAvoids, Bool.and_eq_true] at h
+    exact or_congr (iha h.1 x) (ihb h.2 x)
+  | objectSome r c ih =>
+    intro h x
+    exact exists_congr fun y => and_congr_right fun _ => ih h y
+  | objectAll r c ih =>
+    intro h x
+    exact forall_congr' fun y => imp_congr_right fun _ => ih h y
+  | objectMin n r c ih =>
+    intro h x
+    exact atLeast_congr (fun y => and_congr_right fun _ => ih h y) n
+  | objectMax n r c ih =>
+    intro h x
+    exact not_congr (atLeast_congr (fun y => and_congr_right fun _ => ih h y) (n + 1))
+  | objectExact n r c ih =>
+    intro h x
+    exact and_congr (atLeast_congr (fun y => and_congr_right fun _ => ih h y) n)
+      (not_congr (atLeast_congr (fun y => and_congr_right fun _ => ih h y) (n + 1)))
+  | dataSome r t =>
+    intro _ x
+    exact exists_congr fun y => and_congr_right fun _ => dataHolds_clearClasses hE i t y
+  | dataAll r t =>
+    intro _ x
+    exact forall_congr' fun y => imp_congr_right fun _ => dataHolds_clearClasses hE i t y
+  | dataMin n r t =>
+    intro _ x
+    exact atLeast_congr (fun y => and_congr_right fun _ => dataHolds_clearClasses hE i t y) n
+  | dataMax n r t =>
+    intro _ x
+    exact not_congr (atLeast_congr (fun y => and_congr_right fun _ => dataHolds_clearClasses hE i t y) (n + 1))
+  | dataExact n r t =>
+    intro _ x
+    exact and_congr (atLeast_congr (fun y => and_congr_right fun _ => dataHolds_clearClasses hE i t y) n)
+      (not_congr (atLeast_congr (fun y => and_congr_right fun _ => dataHolds_clearClasses hE i t y) (n + 1)))
+  | oneOf _ | objectValue _ _ | objectSelf _ | dataValue _ _ =>
+    intro _ _; exact Iff.rfl
+
+theorem axiomHolds_clearClasses {E : List IRI} (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) {ax : Axiom} (ha : axiomAvoids E ax = true) :
+    axiomHolds (clearClasses E hE i) ax ↔ axiomHolds i ax := by
+  have C := fun {c} h x => classHolds_clearClasses hE i c h x
+  cases ax with
+  | subClassOf a b =>
+    simp only [axiomAvoids, Bool.and_eq_true] at ha
+    exact forall_congr' fun x => imp_congr (C ha.1 x) (C ha.2 x)
+  | equivalentClasses cs =>
+    simp only [axiomAvoids, List.all_eq_true] at ha
+    exact forall_congr' fun a => forall_congr' fun hma =>
+      forall_congr' fun b => forall_congr' fun hmb =>
+      forall_congr' fun x => iff_congr (C (ha a hma) x) (C (ha b hmb) x)
+  | disjointClasses cs =>
+    simp only [axiomAvoids, List.all_eq_true] at ha
+    constructor
+    · intro h
+      refine h.imp_of_mem fun {a b} hma hmb hab x hx => ?_
+      exact hab x ⟨(C (ha a hma) x).mpr hx.1, (C (ha b hmb) x).mpr hx.2⟩
+    · intro h
+      refine h.imp_of_mem fun {a b} hma hmb hab x hx => ?_
+      exact hab x ⟨(C (ha a hma) x).mp hx.1, (C (ha b hmb) x).mp hx.2⟩
+  | disjointUnion h cs =>
+    simp [axiomAvoids] at ha
+    refine and_congr
+      (forall_congr' fun x => iff_congr ⟨fun hx => hx.2, fun hx => ⟨ha.1, hx⟩⟩
+        (exists_congr fun c => and_congr_right fun hc => C (ha.2 c hc) x))
+      ⟨fun hp => hp.imp_of_mem fun {a b} hma hmb hab x hx =>
+          hab x ⟨(C (ha.2 a hma) x).mpr hx.1, (C (ha.2 b hmb) x).mpr hx.2⟩,
+       fun hp => hp.imp_of_mem fun {a b} hma hmb hab x hx =>
+          hab x ⟨(C (ha.2 a hma) x).mp hx.1, (C (ha.2 b hmb) x).mp hx.2⟩⟩
+  | subObjectPropertyChain rs s =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr (rolePath_clearClasses hE i rs x y) Iff.rfl
+  | objectPropertyDomain r c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr_right fun _ => C ha x
+  | objectPropertyRange r c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr_right fun _ => C ha y
+  | dataPropertyDomain r c =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr_right fun _ => C ha x
+  | dataPropertyRange r t =>
+    exact forall_congr' fun x => forall_congr' fun y => imp_congr_right fun _ =>
+      dataHolds_clearClasses hE i t y
+  | datatypeDefinition r t =>
+    exact forall_congr' fun y => iff_congr Iff.rfl (dataHolds_clearClasses hE i t y)
+  | hasKey c rs ds =>
+    exact forall_congr' fun x => forall_congr' fun y =>
+      imp_congr (C ha x) (imp_congr (C ha y) Iff.rfl)
+  | classAssertion c a => exact C ha _
+  | _ => exact Iff.rfl
+
+theorem clearClasses_axiom_beside {E : List IRI} (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) {ax b : Axiom} (hc : axiomClearable E ax = true)
+    (hax : axiomHolds i ax) (hb : besideAxiom ax = some b) :
+    axiomHolds (clearClasses E hE i) b := by
+  unfold axiomClearable at hc
+  rw [hb] at hc
+  have hsame : (b == ax && axiomAvoids E ax) = true → axiomHolds (clearClasses E hE i) b := by
+    intro h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    rw [h.1]
+    exact (axiomHolds_clearClasses hE i h.2).mpr hax
+  cases b with
+  | subClassOf s t =>
+    cases s with
+    | named c =>
+      simp only [Bool.or_eq_true, List.contains_iff_mem] at hc
+      rcases hc with hmem | hs
+      · exact fun x hx => absurd hmem hx.1
+      · exact hsame hs
+    | _ => exact hsame hc
+  | equivalentClasses cs =>
+    simp only [Bool.or_eq_true] at hc
+    rcases hc with hcl | hs
+    · simp only [Bool.and_eq_true, List.all_eq_true] at hcl
+      have hempty : ∀ c ∈ cs, ∀ x, ¬ classHolds (clearClasses E hE i) x c := by
+        intro c hcm x hx
+        have hc' := hcl.2 c hcm
+        rw [Bool.or_eq_true, beq_iff_eq] at hc'
+        rcases hc' with rfl | hnm
+        · exact (clearClasses E hE i).nothingExt x hx
+        · cases c with
+          | named n => exact hx.1 (List.contains_iff_mem.mp hnm)
+          | _ => cases hnm
+      intro a hma b hmb x
+      exact ⟨fun h => (hempty a hma x h).elim, fun h => (hempty b hmb x h).elim⟩
+    · exact hsame hs
+  | _ => exact hsame hc
+
+theorem clearClasses_withAnonymous {E : List IRI} (hE : ∀ c ∈ E, c ≠ thing ∧ c ≠ nothing)
+    (i : Interpretation d) (as : String → String → i.Object) :
+    (clearClasses E hE i).withAnonymous as = clearClasses E hE (i.withAnonymous as) := rfl
+
+/-- When `besideClearable? o = some E`, clearing every class of `E` turns a model of `o` into a
+    model of `beside o`, so any named subsumption `a ⊑ b` with `a ∉ E` entailed by `beside o` is
+    already entailed by `o`. -/
+theorem entails_of_beside_clearable {o : Ontology} {E : List IRI} {a b : IRI}
+    (hcl : besideClearable? o = some E) (ha : a ∉ E)
+    (he : Entails d (beside o) [.subClassOf (.named a) (.named b)]) :
+    Entails d o [.subClassOf (.named a) (.named b)] := by
+  unfold besideClearable? at hcl
+  dsimp only at hcl
+  generalize hEdef : ((o.filterMap fun ax =>
+    match besideAxiom ax with
+    | some (.equivalentClasses cs) =>
+      if besideAxiom ax == some ax then none
+      else if cs.any (· == .named nothing) then
+        some (cs.filterMap fun
+          | .named n => if n != thing && n != nothing then some n else none
+          | _ => none)
+      else none
+    | _ => none).flatten).eraseDups = E0 at hcl
+  split at hcl
+  · cases hcl
+  split at hcl
+  · rename_i hok
+    obtain rfl : E0 = E := Option.some.inj hcl
+    simp only [Bool.and_eq_true, List.all_eq_true, bne_iff_ne] at hok
+    obtain ⟨hE, haxAll⟩ := hok
+    intro i ⟨as, hs⟩
+    have hmod : models (clearClasses E0 hE (i.withAnonymous as)) (beside o) := by
+      refine ⟨fun doc key => (i.withAnonymous as).individuals (.anonymous doc key), ?_⟩
+      rw [clearClasses_withAnonymous, withAnonymous_self]
+      intro b' hb'
+      obtain ⟨ax, hax, hbes⟩ := List.mem_filterMap.mp hb'
+      exact clearClasses_axiom_beside hE (i.withAnonymous as) (haxAll ax hax) (hs ax hax) hbes
+    obtain ⟨as', hq⟩ := he _ hmod
+    refine ⟨as, fun q hqm => ?_⟩
+    rw [List.mem_singleton.mp hqm]
+    intro x hx
+    have hx' := hq _ (List.mem_singleton_self _) x ⟨ha, hx⟩
+    exact hx'.2
+  · cases hcl
+
+end Clearable
+
 end Sabrina.OWL2.SWRL

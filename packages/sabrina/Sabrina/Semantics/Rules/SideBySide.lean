@@ -43,6 +43,63 @@ def besideAxiom : Axiom → Option Axiom
 
 def beside (o : Ontology) : Ontology := o.filterMap besideAxiom
 
+/-! ## Clearing individual-defined classes
+
+When the only class expressions in `o` that name individuals are `EquivalentClasses` definitions
+equating named classes `E` to nominals (so `beside o` forces every class of `E` empty) and no other
+axiom of `beside o` mentions any class of `E` except on the left of `SubClassOf`, clearing every
+class of `E` to empty turns any model of `o` into a model of `beside o`. Then `beside o` entails no
+new subsumption `a ⊑ b` with `a ∉ E`, and `classifyBetween` need not classify `beside o`. -/
+
+/-- Whether a class expression mentions no class of `E`. -/
+def classAvoids (E : List IRI) : ClassExpr → Bool
+  | .named c => !E.contains c
+  | .complement c => classAvoids E c
+  | .intersection a b | .union a b => classAvoids E a && classAvoids E b
+  | .objectSome _ c | .objectAll _ c | .objectMin _ _ c | .objectMax _ _ c
+  | .objectExact _ _ c => classAvoids E c
+  | _ => true
+
+/-- Whether an axiom mentions no class of `E`. -/
+def axiomAvoids (E : List IRI) : Axiom → Bool
+  | .subClassOf a b => classAvoids E a && classAvoids E b
+  | .equivalentClasses cs | .disjointClasses cs => cs.all (classAvoids E)
+  | .disjointUnion h cs => !E.contains h && cs.all (classAvoids E)
+  | .objectPropertyDomain _ c | .objectPropertyRange _ c | .dataPropertyDomain _ c
+  | .hasKey c _ _ | .classAssertion c _ => classAvoids E c
+  | _ => true
+
+/-- Whether `besideAxiom ax` holds whenever every class of `E` is cleared to empty in a model of `ax`. -/
+def axiomClearable (E : List IRI) (ax : Axiom) : Bool :=
+  match besideAxiom ax with
+  | none => true
+  | some b =>
+    match b with
+    | .subClassOf (.named c) _ => E.contains c || (b == ax && axiomAvoids E ax)
+    | .equivalentClasses cs =>
+      (cs.any (· == .named nothing) &&
+       cs.all fun c => c == .named nothing || match c with
+         | .named n => E.contains n
+         | _ => false) ||
+      (b == ax && axiomAvoids E ax)
+    | _ => b == ax && axiomAvoids E ax
+
+/-- Named classes that `beside o` clears to empty while preserving every other axiom of `o`. -/
+def besideClearable? (o : Ontology) : Option (List IRI) :=
+  let E := ((o.filterMap fun ax =>
+    match besideAxiom ax with
+    | some (.equivalentClasses cs) =>
+      if besideAxiom ax == some ax then none
+      else if cs.any (· == .named nothing) then
+        some (cs.filterMap fun
+          | .named n => if n != thing && n != nothing then some n else none
+          | _ => none)
+      else none
+    | _ => none).flatten).eraseDups
+  if E.isEmpty then none
+  else if E.all (fun c => c != thing && c != nothing) && o.all (axiomClearable E) then some E
+  else none
+
 /-! ## When it applies
 
 The universal properties relate the two sides, and a datatype or a literal that the datatype map

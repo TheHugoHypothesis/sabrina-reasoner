@@ -63,6 +63,21 @@ private def bigRule : String := "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Hea
 -- Inconsistent only if every literal is a date
 #guard between ["ClassAssertion(DataSomeValuesFrom(:d DataComplementOf(xsd:date)) :a)", bigRule] == none
 
+-- Clearable `oneOf`-defined classes skip classifying `beside o` while remaining exact
+#guard between ["EquivalentClasses(:Status ObjectOneOf(:s1 :s2))", "SubClassOf(:Status :B)",
+  "SubClassOf(:A :B)", "ClassAssertion(:A :a)", bigRule] == some (true, true, false)
+#guard match RDF.StreamingXML.resolveImportClosureAutoFast
+    (openDoc ["EquivalentClasses(:Status ObjectOneOf(:s1 :s2))", "SubClassOf(:Status :B)",
+      "SubClassOf(:A :B)", "ClassAssertion(:A :a)", bigRule]) [] false with
+  | .ok c => SWRL.besideClearable? c.ontology == some ["http://ex.org/Status"]
+  | .error _ => false
+-- A `oneOf`-defined class appearing on the RHS of an axiom is not clearable
+#guard match RDF.StreamingXML.resolveImportClosureAutoFast
+    (openDoc ["EquivalentClasses(:Status ObjectOneOf(:s1 :s2))", "SubClassOf(:A :Status)",
+      "ClassAssertion(:A :a)", bigRule]) [] false with
+  | .ok c => SWRL.besideClearable? c.ontology == none
+  | .error _ => false
+
 -- The pairs in question may exclude each other although each has a model: they are asked by halves
 private def onlyAlone (_ : Bool) (extra : List Axiom) : Option Bool :=
   some ([("A", ["B"]), ("A", ["C"]), ("D", ["E"])].any fun g => extra == [SWRL.besideWitness "x" g])

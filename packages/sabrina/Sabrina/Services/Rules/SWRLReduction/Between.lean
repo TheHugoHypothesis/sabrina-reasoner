@@ -134,6 +134,17 @@ def refuteGaps (sat : Bool → List Axiom → Option Bool) (x : IRI) :
       | none => false
       | some (l, r) => refuteGaps sat x n false l && refuteGaps sat x n false r
 
+/-- The classes in `E ∩ NC` satisfiable in `low`, each with the classes of `NC` not already above it
+    in `low`. Used when `besideClearable? o = some E` so `beside o` need not be classified. -/
+def clearableGaps (NC : List IRI) (low : ClassHierarchy) (E : List IRI) : List (IRI × List IRI) :=
+  let eSet := iriSet E
+  let lowBot := iriSet low.unsatisfiable
+  let sat := fun c => !lowBot.contains c
+  let lowSub : Std.HashSet (IRI × IRI) :=
+    (low.subsumptionsFrom fun c => eSet.contains c && sat c).foldl (fun s p => s.insert p) {}
+  (NC.filter fun a => eSet.contains a && sat a).map fun a =>
+    (a, NC.filter fun b => !lowSub.contains (a, b))
+
 /-- Whether `beside o` has only axioms of `o`: no class expression names an individual. Then what
     `beside o` entails, `o` entails, and its classification is the answer. -/
 def besideWithin (o : Ontology) : Bool :=
@@ -162,6 +173,23 @@ def classifyBetween (o : Ontology) (decls : List FunctionalSyntax.EntityDecl)
   | some true =>
   let without := fun (_ : Unit) => run "rules.without_individuals" (beside o)
   if o₀?.isNone && besideWithin o then without () else
+  match if o₀?.isNone then besideClearable? o else none with
+  | some E =>
+    match run "rules.with_individuals" o with
+    | none => none
+    | some low =>
+      if !low.consistent then none else
+      let rawGaps := clearableGaps NC low E
+      let gaps := askedGaps low rawGaps
+      match Observability.timed "rules.open_pairs"
+          (fun _ => gaps.isEmpty || (x? ()).any fun x =>
+            refuteGaps sat x (gaps.length + (gaps.map (·.2.length)).sum) true gaps)
+          (fun ok => [("classes", .nat gaps.length),
+            ("pairs", .nat (rawGaps.map (·.2.length)).sum),
+            ("asked", .nat (gaps.map (·.2.length)).sum), ("ok", .bool ok)]) with
+      | true => some low
+      | false => none
+  | none =>
   match Classifiers.par2 without fun _ => run "rules.with_individuals" (o₀?.getD o) with
   | (some up, some low) =>
     if !up.consistent || !low.consistent then none else

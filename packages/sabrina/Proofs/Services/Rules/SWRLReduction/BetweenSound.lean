@@ -106,6 +106,29 @@ theorem openPairs_unsat {NC : List IRI} {low up : ClassHierarchy} {a : IRI} (ha 
   rw [Bool.and_eq_true, Bool.or_eq_true]
   exact ⟨hsat, .inl (iriSet_contains.mpr hu)⟩
 
+theorem clearableGaps_sub {NC : List IRI} {low : ClassHierarchy} {E : List IRI} {a b : IRI}
+    (ha : a ∈ NC) (hb : b ∈ NC) (he : a ∈ E) (hs : a ∉ low.unsatisfiable)
+    (hl : (a, b) ∉ low.subsumptions) :
+    ∃ g ∈ clearableGaps NC low E, g.1 = a ∧ b ∈ g.2 := by
+  have hsat : (!(iriSet low.unsatisfiable).contains a) = true := by
+    rw [Bool.not_eq_true', ← Bool.not_eq_true, iriSet_contains]; exact hs
+  have haE : (iriSet E).contains a = true := iriSet_contains.mpr he
+  unfold clearableGaps
+  refine ⟨_, List.mem_map.mpr ⟨a, List.mem_filter.mpr ⟨ha, Bool.and_eq_true_iff.mpr ⟨haE, hsat⟩⟩, rfl⟩,
+    rfl, List.mem_filter.mpr ⟨hb, ?_⟩⟩
+  rw [Bool.not_eq_true', ← Bool.not_eq_true, foldl_set]
+  rintro (h | h)
+  · simp at h
+  · exact hl (mem_subsumptionsFrom h)
+
+theorem clearableGaps_unsat {NC : List IRI} {low : ClassHierarchy} {E : List IRI} {a : IRI}
+    (ha : a ∈ NC) (he : a ∈ E) (hs : a ∉ low.unsatisfiable) :
+    ∃ g ∈ clearableGaps NC low E, g.1 = a := by
+  have hsat : (!(iriSet low.unsatisfiable).contains a) = true := by
+    rw [Bool.not_eq_true', ← Bool.not_eq_true, iriSet_contains]; exact hs
+  have haE : (iriSet E).contains a = true := iriSet_contains.mpr he
+  exact ⟨_, List.mem_map.mpr ⟨a, List.mem_filter.mpr ⟨ha, Bool.and_eq_true_iff.mpr ⟨haE, hsat⟩⟩, rfl⟩, rfl⟩
+
 theorem topmost_covers (sups : Std.HashMap IRI (List IRI)) {bs : List IRI} {b : IRI} (hb : b ∈ bs) :
     b ∈ topmost sups bs ∨ ∃ c ∈ sups.getD b [], c ∈ topmost sups bs := by
   unfold topmost
@@ -421,6 +444,75 @@ theorem classifyBetween_correct_for {decls : List FunctionalSyntax.EntityDecl}
       exact ⟨i, hsub i ⟨as, hs⟩⟩
     exact hierarchyCorrectR_of_iffs ⟨fun _ => hsat, fun _ => hcons⟩ (fun a b _ _ =>
       ⟨fun he => hup' a b fun i hi => he i (hsub i hi), hbes a b⟩) (hrun hcl)
+  split at hcl
+  · -- `beside o` only clears classes in `E` to empty, so `low` alone plus gaps on `E` suffices.
+    rename_i E hclr
+    have ⟨hno, hbesClr⟩ : o₀? = none ∧ besideClearable? o = some E := by
+      cases h₀ : o₀? with
+      | none => simp [h₀] at hclr; exact ⟨rfl, hclr⟩
+      | some _ => simp [h₀] at hclr
+    subst hno
+    obtain rfl := hsame rfl
+    subst h₁
+    split at hcl
+    · cases hcl
+    rename_i low hlow
+    have hL := hrun hlow
+    split at hcl
+    · cases hcl
+    rename_i hc
+    simp only [Bool.not_eq_true', Bool.not_eq_false] at hc
+    split at hcl
+    · rename_i hgaps
+      obtain rfl := Option.some.inj hcl
+      obtain ⟨-, hLu, hLs⟩ := hL.2 hc
+      have hcon : ∀ g ∈ clearableGaps NC low E, ∀ b, b ∈ g.2 ∨ b = nothing →
+          ¬ EntailsWithRules realDatatypeMap realBuiltinSem N o rules₁
+            [.subClassOf (.named g.1) (.named b)] := by
+        intro g hg b hb he
+        rw [Bool.or_eq_true] at hgaps
+        rcases hgaps with hem | hr
+        · rw [List.isEmpty_iff, askedGaps, List.map_eq_nil_iff] at hem
+          rw [hem] at hg; cases hg
+        · obtain ⟨x, -, hr⟩ := (Option.any_eq_true _ _).mp hr
+          obtain ⟨T, hgT, hT⟩ := askedGaps_covers (low := low) hg
+          have hn := refuteGaps_sound hsat _ _ _ hr _ hgT
+          rcases hb with hb | rfl
+          · rcases hT b hb with h | ⟨c, hc', hbc⟩
+            · exact hn b (.inl h) he
+            · refine hn c (.inl hc') fun i hm => ?_
+              obtain ⟨as, h1⟩ := he i hm
+              obtain ⟨as', h2⟩ := hup' b c ((hLs b c).mp hbc).2.2 i hm
+              refine ⟨as, fun q hq => ?_⟩
+              rw [List.mem_singleton.mp hq]
+              exact fun y hy => h2 _ (List.mem_singleton_self _) y (h1 _ (List.mem_singleton_self _) y hy)
+          · exact hn _ (.inr rfl) he
+      refine ⟨fun hf => absurd (hc.symm.trans hf) (by simp), fun _ => ⟨hcons, fun c => ?_, fun a b => ?_⟩⟩
+      · rw [hLu c]
+        refine ⟨fun ⟨hcN, he⟩ => ⟨hcN, hup' _ _ he⟩, fun ⟨hcN, he⟩ => ?_⟩
+        refine Classical.byContradiction fun hn => ?_
+        have hnl : c ∉ low.unsatisfiable := fun h => hn ((hLu c).mp h)
+        by_cases hcE : c ∈ E
+        · obtain ⟨g, hg, rfl⟩ := clearableGaps_unsat hcN hcE hnl
+          exact hcon g hg nothing (.inr rfl) he
+        · exact hn ⟨hcN, entails_of_beside_clearable hbesClr hcE (hbes c nothing he)⟩
+      · rw [hLs a b]
+        refine ⟨fun ⟨haN, hbN, he⟩ => ⟨haN, hbN, hup' _ _ he⟩, fun ⟨haN, hbN, he⟩ => ?_⟩
+        refine Classical.byContradiction fun hn => ?_
+        have hnl : (a, b) ∉ low.subsumptions := fun h => hn ((hLs a b).mp h)
+        by_cases haE : a ∈ E
+        · have hsa : a ∉ low.unsatisfiable := by
+            intro h
+            refine hn ⟨haN, hbN, fun i hm => ?_⟩
+            obtain ⟨as, hq⟩ := ((hLu a).mp h).2 i hm
+            refine ⟨as, fun q hqm => ?_⟩
+            rw [List.mem_singleton.mp hqm]
+            exact fun x hx => absurd (hq _ (List.mem_singleton_self _) x hx)
+              ((i.withAnonymous as).nothingExt x)
+          obtain ⟨g, hg, rfl, hb⟩ := clearableGaps_sub haN hbN haE hsa hnl
+          exact hcon g hg b (.inl hb) he
+        · exact hn ⟨haN, hbN, entails_of_beside_clearable hbesClr haE (hbes a b he)⟩
+    · cases hcl
   split at hcl
   rotate_left
   · cases hcl
