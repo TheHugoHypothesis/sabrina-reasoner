@@ -200,6 +200,107 @@ def AutoExistClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
       CanonRevGraphStep c st crit u' a u → (auto.step.getD q {})[a]? = some q' →
       B u' q' → B u q)
 
+/-- Exact nominal-collapsed upward step from canonical node `u` to canonical node `u'`
+    along role id `a` (projection of backward tree edges and backward nominal edges). -/
+def CanonUpStep (c : CoreTBox p) (st : State) (crit : Array Bool) (u a u' : Nat) : Prop :=
+  ∃ w ρ_in, ActiveNode st crit w ∧ canonNom c st crit w = u ∧
+    (ρ_in, u') ∈ (st.inn.getD w #[]).toList ∧ c.index.inverse.getD ρ_in ρ_in = a
+
+/-- Exact nominal-collapsed downward step from canonical node `u` to canonical node `u'`
+    along role id `a` (projection of forward tree edges and forward nominal edges). -/
+def CanonDownStep (c : CoreTBox p) (st : State) (crit : Array Bool) (u a u' : Nat) : Prop :=
+  ∃ e ∈ (st.out.getD u #[]).toList,
+    ActiveNode st crit e.target ∧ e.role = a ∧ canonNom c st crit e.target = u'
+
+/-- Exact transpose of `CanonUpStep`: `u` is reached from `u'` via an outgoing edge of `u'`
+    (projection of backward tree edges and backward nominal edges `u --a--> u'`). -/
+def CanonRevUpStep (c : CoreTBox p) (st : State) (crit : Array Bool) (u' a u : Nat) : Prop :=
+  ∃ e ∈ (st.out.getD u' #[]).toList,
+    ActiveNode st crit e.target ∧ canonNom c st crit e.target = u ∧
+    c.index.inverse.getD e.role e.role = a
+
+/-- Exact transpose of `CanonDownStep`: `u'` is reached from `u` via an incoming edge at a member
+    of `u'` (projection of forward tree edges and forward nominal edges `u --a--> u'`). -/
+def CanonRevDownStep (c : CoreTBox p) (st : State) (crit : Array Bool) (u' a u : Nat) : Prop :=
+  ∃ w, ActiveNode st crit w ∧ canonNom c st crit w = u' ∧
+    (a, u) ∈ (st.inn.getD w #[]).toList
+
+/-- Self-returning automaton state transitions at canonical node `u` staying inside the
+    non-nominal tree rooted at `u`: loops, transitive composition, and group-matched
+    downward-then-upward excursions through a non-nominal child. -/
+inductive RoundTrip (c : CoreTBox p) (st : State) (crit : Array Bool) (auto : RoleAuto) :
+    Nat → Nat → Nat → Prop
+  | refl (u q : Nat) : RoundTrip c st crit auto u q q
+  | loop {u q1 a q2 : Nat} :
+      a ∈ st.loops.getD u {} →
+      (auto.step.getD q1 {})[a]? = some q2 →
+      RoundTrip c st crit auto u q1 q2
+  | trans {u q1 q2 q3 : Nat} :
+      RoundTrip c st crit auto u q1 q2 →
+      RoundTrip c st crit auto u q2 q3 →
+      RoundTrip c st crit auto u q1 q3
+  | excursion {u q1 qa qb q2 : Nat} {e1 e2 : WitnessEdge} :
+      e1 ∈ (st.out.getD u #[]).toList →
+      e2 ∈ (st.out.getD u #[]).toList →
+      e1.group = e2.group →
+      ActiveNode st crit e1.target →
+      ¬ hasPosNom c st e1.target →
+      (auto.step.getD q1 {})[e1.role]? = some qa →
+      RoundTrip c st crit auto e1.target qa qb →
+      (auto.step.getD qb {})[c.index.inverse.getD e2.role e2.role]? = some q2 →
+      RoundTrip c st crit auto u q1 q2
+
+/-- Tree-exact co-inductive safe-set closure of universal `∀ρ'.g` at node `v` under a certified
+    `RoleAuto` over nominal-collapsed tree walks (`dir = false`: Up+Down allowed; `dir = true`:
+    Down-only, blocking spurious V-paths across distinct parents of a shared non-nominal node). -/
+def TreeAutoAllClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (auto : RoleAuto) (v ρ' g : Nat) : Prop :=
+  ∃ R : Nat → Nat → Bool → Prop,
+    R (canonNom c st crit v) (auto.init.getD ρ' 0) false ∧
+    (∀ u q d, R u q d → auto.nullable.getD q false = true → g ∈ st.labels.getD u {}) ∧
+    (∀ u q q' d, R u q d → RoundTrip c st crit auto u q q' → R u q' d) ∧
+    (∀ u q, R u q false → ∀ a u', ActiveNode st crit u' → canonNom c st crit u' = u' →
+      CanonUpStep c st crit u a u' →
+      ∀ q', (auto.step.getD q {})[a]? = some q' → R u' q' false) ∧
+    (∀ u q d, R u q d → ∀ a u', ActiveNode st crit u' → canonNom c st crit u' = u' →
+      CanonDownStep c st crit u a u' →
+      ∀ q', (auto.step.getD q {})[a]? = some q' →
+      (hasPosNom c st u' → R u' q' false) ∧ (¬ hasPosNom c st u' → R u' q' true))
+
+/-- Tree-exact backward-closed refutation certificate showing no active tree-unravelled path in
+    `RoleAuto` from `(canonNom v, init[r])` can witness `∃r.f`. -/
+def TreeAutoExistClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (auto : RoleAuto) (v r f : Nat) : Prop :=
+  ∃ B : Nat → Nat → Bool → Prop,
+    ¬ B (canonNom c st crit v) (auto.init.getD r 0) false ∧
+    (∀ u q d, ActiveNode st crit u → canonNom c st crit u = u →
+      AutoReach auto (auto.init.getD r 0) q →
+      auto.nullable.getD q false = true → f ∈ st.labels.getD u {} → B u q d) ∧
+    (∀ u q q' d, ActiveNode st crit u → canonNom c st crit u = u →
+      AutoReach auto (auto.init.getD r 0) q →
+      RoundTrip c st crit auto u q q' → B u q' d → B u q d) ∧
+    (∀ u u' a q q', ActiveNode st crit u → canonNom c st crit u = u →
+      ActiveNode st crit u' → canonNom c st crit u' = u' →
+      AutoReach auto (auto.init.getD r 0) q →
+      CanonRevUpStep c st crit u' a u → (auto.step.getD q {})[a]? = some q' →
+      B u' q' false → B u q false) ∧
+    (∀ u u' a q q' d, ActiveNode st crit u → canonNom c st crit u = u →
+      ActiveNode st crit u' → canonNom c st crit u' = u' →
+      AutoReach auto (auto.init.getD r 0) q →
+      CanonRevDownStep c st crit u' a u → (auto.step.getD q {})[a]? = some q' →
+      ((hasPosNom c st u' ∧ B u' q' false) ∨ (¬ hasPosNom c st u' ∧ B u' q' true)) →
+      B u q d)
+
+/-- Either collapsed or tree-exact universal automaton closure. -/
+abbrev AnyAutoAllClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (auto : RoleAuto) (v ρ' g : Nat) : Prop :=
+  AutoAllClosed c st crit auto v ρ' g ∨ TreeAutoAllClosed c st crit auto v ρ' g
+
+/-- Either collapsed or tree-exact existential automaton refutation closure. -/
+abbrev AnyAutoExistClosed (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (auto : RoleAuto) (v r f : Nat) : Prop :=
+  AutoExistClosed c st crit auto v r f ∨ TreeAutoExistClosed c st crit auto v r f
+
 /-- No role chain in `p.chains` composes with another chain: every chain either has a
     completely simple (non-affected) body, or is a standalone transitivity axiom `h ∘ h ⊑ h`
     with no other chain below `h` or `h⁻`. -/
@@ -466,7 +567,7 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
   allChainClosed : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ ρ' g,
     c.table.nodes.getD j .top = .all ρ' g → AffectedRole p (c.role ρ') →
     (st.out.getD v #[] = #[] ∧ st.inn.getD v #[] = #[] ∧ ∀ ρ, ρ ∉ st.loops.getD v {}) ∨
-    (∃ auto, RoleAutoCert c auto ∧ AutoAllClosed c st crit auto v ρ' g) ∨
+    (∃ auto, RoleAutoCert c auto ∧ AnyAutoAllClosed c st crit auto v ρ' g) ∨
     (¬ hasPosNom c st v ∧ NonComposedChains p ∧
      ∀ ch ∈ p.chains, ∀ b : Bool,
        RoleSubStar p (ch.head, b) (c.role ρ') →
@@ -580,10 +681,10 @@ structure SatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Prop whe
      ((∃ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList ∧
          r ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList ∧
          f ∈ st.labels.getD u {}) ∧
-       ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f) ∨
+       ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto v r f) ∨
      (AffectedRole p (c.role r) ∧
        (st.out.getD v #[] ≠ #[] ∨ st.inn.getD v #[] ≠ #[] ∨ ∃ ρ, ρ ∈ st.loops.getD v {}) ∧
-       ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f)) →
+       ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto v r f)) →
     Covers c (st.labels.getD v {}) k
   tboxSelf : ∀ v, ActiveNode st crit v → ∀ k, k < c.table.nodes.size →
     ∀ r, c.table.nodes.getD k .top = .atom (.self r true) →

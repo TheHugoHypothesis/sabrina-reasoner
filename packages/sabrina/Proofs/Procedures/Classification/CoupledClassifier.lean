@@ -2288,16 +2288,18 @@ private theorem classifyCoupledProblem_sound_complete {p0 : Problem} {namedClass
               | false =>
                 -- Saturation-coupled parallel tableau path (with critical-ABox support)
                 simp only [hallSat, Bool.false_eq_true, ↓reduceIte] at hcls
-                generalize hctxDef : buildLocalCertCtx core core.index res.state res.critical = ctx at hcls
+                generalize hcritL : (if p.chains.isEmpty || auto?.isNone then res.critical
+                  else (statusWithPaths core core.index { auto? } res.state false).critical) = critLocal at hcls
+                generalize hctxDef : buildLocalCertCtx core core.index res.state critLocal = ctx at hcls
                 simp only [par2_eq] at hcls
-                cases hctx : certLocalCertCtx core core.index res.state res.critical ctx with
+                cases hctx : certLocalCertCtx core core.index res.state critLocal ctx with
                 | false =>
                   simp only [hctx, Bool.false_eq_true, ↓reduceIte] at hcls
                   exact coupledResolveCritABox_spec core namedClasses res numWorkers params hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hcls
                 | true =>
                   simp only [hctx, ↓reduceIte] at hcls
                   exact coupledSolveWithBase_spec core namedClasses res numWorkers params
-                    res.state res.critical ctx
+                    res.state critLocal ctx
                     hfacts hmodels hunsatEq hsubEq hclsCore hcertCore hctx (fun _ _ => rfl) hcls
 
 theorem classifyCoupledModule_sound {o : Ontology} {namedClasses : List IRI} {numWorkers : Nat}

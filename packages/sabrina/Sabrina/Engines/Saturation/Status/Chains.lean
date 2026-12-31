@@ -1,5 +1,6 @@
 import Sabrina.Engines.Saturation.Status.State
 import Sabrina.Kernel.SaturationCompleteness.CertifyCore
+import Sabrina.Kernel.SaturationCompleteness.TreeChains
 
 /-! Role chains. An existential on the left of an axiom and a universal may both reach over several edges of the
 graph; the role automaton tells which. -/
@@ -36,6 +37,15 @@ def build (auto : RoleAuto) : ChainAutomaton where
 @[inline] def accepts (m : ChainAutomaton) (q : Nat) : Bool := m.auto.nullable.getD q false
 
 @[inline] def backFrom (m : ChainAutomaton) (q : Nat) : Std.HashMap Nat (Array Nat) := m.back.getD q {}
+
+@[inline] def packD (m : ChainAutomaton) (u q : Nat) (d : Bool) : Nat :=
+  u * (m.stride * 2) + (q * 2 + if d then 1 else 0)
+
+@[inline] def nodeOfD (m : ChainAutomaton) (key : Nat) : Nat := key / (m.stride * 2)
+
+@[inline] def qOfD (m : ChainAutomaton) (key : Nat) : Nat := (key % (m.stride * 2)) / 2
+
+@[inline] def dOfD (key : Nat) : Bool := key % 2 == 1
 
 /-- The steps by role, forwards. -/
 def forward (m : ChainAutomaton) : Array (Std.HashMap Nat (Array Nat)) := Id.run do
@@ -78,6 +88,51 @@ private def Witnessed.search (x : StatusCtx p) (acc : StatusAcc) (m : ChainAutom
     if steps.isEmpty then continue
     w := g.foldInto x (m.nodeOf key) w fun w a cu u =>
       if x.alive acc u then (steps.getD a #[]).foldl (init := w) fun w q => w.add (m.pack cu q) f else w
+  return w
+
+/-- Search backwards from the nodes with a filler `f`, starting in the states `endStates[f]`,
+    under tree-exact 2-way `(Up | Down) + RT` transitions. -/
+private def Witnessed.searchTree (x : StatusCtx p) (acc : StatusAcc) (m : ChainAutomaton)
+    (g : Collapsed) (rt : Verification.RTTable)
+    (endStates : Std.HashMap Nat (Array Nat)) : Witnessed := Id.run do
+  let mut w : Witnessed := {}
+  for u in [0:x.numNodes] do
+    if !x.alive acc u then continue
+    let cu := g.of u
+    for f in x.labelList u do
+      for q in endStates.getD f #[] do
+        w := w.add (m.packD cu q false) f
+        w := w.add (m.packD cu q true) f
+  let mut h := 0
+  while h < w.queueKeys.size do
+    let key := w.queueKeys[h]!
+    let f := w.queueFillers[h]!
+    h := h + 1
+    let u' := m.nodeOfD key
+    let q' := m.qOfD key
+    let d' := ChainAutomaton.dOfD key
+    -- 1. Backward RoundTrip at `u'`
+    for q in (rt.byDst.getD u' {}).getD q' #[] do
+      w := w.add (m.packD u' q d') f
+    let steps := m.backFrom q'
+    if steps.isEmpty then continue
+    -- 2. Backward CanonRevDownStep (`inn[m]`): only when `d' == !isNominal u'`
+    if d' == !acc.isNominal u' then
+      for mem in g.members.getD u' #[] do
+        for (a, u) in x.inn mem do
+          if x.alive acc u then
+            let cu := g.of u
+            for q in steps.getD a #[] do
+              w := w.add (m.packD cu q false) f
+              w := w.add (m.packD cu q true) f
+    -- 3. Backward CanonRevUpStep (`out[u']`): only when `d' = false`
+    if !d' then
+      for e in x.out u' do
+        if x.alive acc e.target then
+          let cu := g.of e.target
+          let a := x.inv e.role
+          for q in steps.getD a #[] do
+            w := w.add (m.packD cu q false) f
   return w
 
 namespace StatusAcc
@@ -132,9 +187,43 @@ private def checkChainedExists (acc : StatusAcc) (x : StatusCtx p) (m : ChainAut
             acc := acc.markIf ((idsOf.getD (r, f) #[]).any (!lab.contains ·)) v 6
   return acc
 
+/-- As `checkChainedExists`, using tree-exact 2-way `(Up | Down) + RT` transitions. -/
+private def checkChainedExistsTree (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutomaton)
+    (rt : Verification.RTTable) (exs : Array (Nat × Nat × Nat)) : StatusAcc := Id.run do
+  let mut acc := acc
+  if exs.isEmpty then return acc
+  let mut fillersOf : Std.HashMap Nat (Array Nat) := {}
+  let mut idsOf : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  for (k, r, f) in exs do
+    fillersOf := fillersOf.alter r fun o => some ((o.getD #[]).push f)
+    idsOf := idsOf.alter (r, f) fun o => some ((o.getD #[]).push k)
+  let mut rolesAt : Std.HashMap Nat (Array Nat) := {}
+  let mut endStates : Std.HashMap Nat (Array Nat) := {}
+  for (r, fs) in fillersOf do
+    if r < x.c.table.roles.size then
+      rolesAt := rolesAt.alter (m.start r) fun o => some ((o.getD #[]).push r)
+      let ends := (autoReachableStates m.auto (m.start r)).filter m.accepts
+      for f in fs do
+        for q in ends do
+          endStates := endStates.alter f fun o =>
+            let qs := o.getD #[]
+            some (if qs.contains q then qs else qs.push q)
+  let g := Collapsed.build x acc
+  let w := Witnessed.searchTree x acc m g rt endStates
+  for (key, fs) in w.fillers do
+    if ChainAutomaton.dOfD key then continue
+    let some roles := rolesAt[m.qOfD key]? | continue
+    for v in g.members.getD (m.nodeOfD key) #[] do
+      if x.alive acc v then
+        let lab := x.labels v
+        for r in roles do
+          for f in fs do
+            acc := acc.markIf ((idsOf.getD (r, f) #[]).any (!lab.contains ·)) v 6
+  return acc
+
 /-- The existentials on the left of axioms that nodes may satisfy without having them as labels. -/
 def checkAntecedentExists (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutomaton)
-    (antecedents : Array (Nat × Nat)) : StatusAcc :=
+    (antecedents : Array (Nat × Nat)) (rt? : Option Verification.RTTable := none) : StatusAcc :=
   let exs := antecedents.filterMap fun (k, r) => match x.node k with
     | .some _ f | .min 1 _ f => some (k, r, f)
     | _ => none
@@ -143,7 +232,10 @@ def checkAntecedentExists (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutomato
     m.alter e.1 fun o => some ((o.getD #[]).push e.2)
   let inner := Verification.innerParts x.c.table (Verification.posSubtermSet x.c)
   let direct := direct.flatMap fun (k, r, f) => (Verification.existNeeds toldMap inner {} r k).map (·, r, f)
-  (acc.checkDirectExists x direct).checkChainedExists x m chained
+  let acc1 := acc.checkDirectExists x direct
+  match rt? with
+  | some rt => acc1.checkChainedExistsTree x m rt chained
+  | none => acc1.checkChainedExists x m chained
 
 end StatusAcc
 
@@ -271,7 +363,165 @@ private def badEverywhere (x : StatusCtx p) (acc : StatusAcc) (m : ChainAutomato
       if x.alive acc u then (steps.getD a #[]).foldl (init := s) fun s q => add s (m.pack cu q) else s
   return s.1
 
+/-- Tree-exact forward cone of `roots` from `(g.of v, q₀, false)` under `(Up | Down) + RT`,
+    if it has at most `cap` states. -/
+private def Cone.buildTree? (x : StatusCtx p) (acc : StatusAcc) (m : ChainAutomaton)
+    (g : Collapsed) (rt : Verification.RTTable) (fwd : Array (Std.HashMap Nat (Array Nat)))
+    (roots : Array Nat) (q₀ cap : Nat) : Option Cone := Id.run do
+  if cap == 0 then return none
+  let mut index : Std.HashMap Nat Nat := {}
+  let mut keys : Array Nat := #[]
+  let mut preds : Array (Array Nat) := #[]
+  for v in roots do
+    if x.alive acc v then
+      let key := m.packD (g.of v) q₀ false
+      if !index.contains key then
+        index := index.insert key keys.size
+        keys := keys.push key
+        preds := preds.push #[]
+  let mut i := 0
+  while i < keys.size && keys.size ≤ cap do
+    let key := keys[i]!
+    let u := m.nodeOfD key
+    let q := m.qOfD key
+    let d := ChainAutomaton.dOfD key
+    -- 1. RoundTrip transitions at `u`
+    for q' in (rt.bySrc.getD u {}).getD q #[] do
+      let key' := m.packD u q' d
+      match index[key']? with
+      | some j => preds := preds.modify j (·.push i)
+      | none =>
+        index := index.insert key' keys.size
+        keys := keys.push key'
+        preds := preds.push #[i]
+    let steps := fwd.getD q {}
+    if !steps.isEmpty then
+      -- 2. Downward edges (`out[u]`): sets `d' = !isNominal w`
+      for e in x.out u do
+        if x.alive acc e.target then
+          let w := g.of e.target
+          let d' := !acc.isNominal w
+          for q' in steps.getD e.role #[] do
+            let key' := m.packD w q' d'
+            match index[key']? with
+            | some j => preds := preds.modify j (·.push i)
+            | none =>
+              index := index.insert key' keys.size
+              keys := keys.push key'
+              preds := preds.push #[i]
+      -- 3. Upward edges (`inn[mem]`): ONLY when `d = false`
+      if !d then
+        for mem in g.members.getD u #[] do
+          for (ρ_in, u') in x.inn mem do
+            if x.alive acc u' then
+              let w := g.of u'
+              let a := x.inv ρ_in
+              for q' in steps.getD a #[] do
+                let key' := m.packD w q' false
+                match index[key']? with
+                | some j => preds := preds.modify j (·.push i)
+                | none =>
+                  index := index.insert key' keys.size
+                  keys := keys.push key'
+                  preds := preds.push #[i]
+    i := i + 1
+  return if keys.size > cap then none else some { index, keys, preds }
+
+/-- The pairs of the tree-exact cone from which a path reaches a node without `filler` in an
+    accepting state. -/
+private def Cone.badTree (cone : Cone) (x : StatusCtx p) (acc : StatusAcc) (m : ChainAutomaton)
+    (filler : Nat) : Array Bool := Id.run do
+  let mut bad : Array Bool := Array.replicate cone.keys.size false
+  let mut queue : Array Nat := #[]
+  for j in [0:cone.keys.size] do
+    let key := cone.keys[j]!
+    let u := m.nodeOfD key
+    let q := m.qOfD key
+    if m.accepts q && x.alive acc u && !(x.labels u).contains filler then
+      bad := bad.set! j true
+      queue := queue.push j
+  let mut h := 0
+  while h < queue.size do
+    let j := queue[h]!
+    h := h + 1
+    for i in cone.preds.getD j #[] do
+      if !bad.getD i true then
+        bad := bad.set! i true
+        queue := queue.push i
+  return bad
+
+/-- Tree-exact backward search over the whole graph for `(u, q, dir)` pairs that can reach a live
+    node lacking `filler` in an accepting state of `q₀`. -/
+private def badEverywhereTree (x : StatusCtx p) (acc : StatusAcc) (m : ChainAutomaton)
+    (g : Collapsed) (rt : Verification.RTTable) (q₀ filler : Nat) : Std.HashSet Nat := Id.run do
+  let add := fun (s : Std.HashSet Nat × Array Nat) (key : Nat) =>
+    let (bad, queue) := s
+    if bad.contains key then (bad, queue) else (bad.insert key, queue.push key)
+  let mut s : Std.HashSet Nat × Array Nat := ({}, #[])
+  let accStates := (autoReachableStates m.auto q₀).filter m.accepts
+  if accStates.isEmpty then return {}
+  for u in [0:x.numNodes] do
+    if g.of u == u && x.alive acc u && !(x.labels u).contains filler then
+      for q in accStates do
+        s := add s (m.packD u q false)
+        s := add s (m.packD u q true)
+  let mut h := 0
+  while h < s.2.size do
+    let key := s.2[h]!
+    h := h + 1
+    let u' := m.nodeOfD key
+    let q' := m.qOfD key
+    let d' := ChainAutomaton.dOfD key
+    -- 1. Backward RoundTrip at `u'`
+    for q in (rt.byDst.getD u' {}).getD q' #[] do
+      s := add s (m.packD u' q d')
+    let steps := m.backFrom q'
+    if steps.isEmpty then continue
+    -- 2. Backward CanonRevDownStep (`inn[mem]`): only when `d' == !isNominal u'`
+    if d' == !acc.isNominal u' then
+      for mem in g.members.getD u' #[] do
+        for (a, u) in x.inn mem do
+          if x.alive acc u then
+            let cu := g.of u
+            for q in steps.getD a #[] do
+              s := add s (m.packD cu q false)
+              s := add s (m.packD cu q true)
+    -- 3. Backward CanonRevUpStep (`out[u']`): only when `d' = false`
+    if !d' then
+      for e in x.out u' do
+        if x.alive acc e.target then
+          let cu := g.of e.target
+          let a := x.inv e.role
+          for q in steps.getD a #[] do
+            s := add s (m.packD cu q false)
+  return s.1
+
 namespace StatusAcc
+
+/-- Tree-exact variant of `checkChainUniversals` using `(Up | Down) + RT`. -/
+def checkChainUniversalsTree (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutomaton)
+    (rt : Verification.RTTable) : StatusAcc := Id.run do
+  let mut acc := acc
+  let universals := acc.chainUniversals
+  if universals.isEmpty then return acc
+  let g := Collapsed.build x acc
+  let fwd := m.forward
+  for ((ρ, filler), roots) in universals do
+    if ρ ≥ x.c.table.roles.size then continue
+    let q₀ := m.start ρ
+    let cap := if roots.size * 8 < x.numNodes then x.numNodes / 4 else 0
+    match Cone.buildTree? x acc m g rt fwd roots q₀ cap with
+    | some cone =>
+      let bad := cone.badTree x acc m filler
+      for v in roots do
+        if x.alive acc v then
+          if let some j := cone.index[m.packD (g.of v) q₀ false]? then
+            acc := acc.markIf (bad.getD j false) v 6
+    | none =>
+      let bad := badEverywhereTree x acc m g rt q₀ filler
+      for v in roots do
+        acc := acc.markIf (x.alive acc v && bad.contains (m.packD (g.of v) q₀ false)) v 6
+  return acc
 
 /-- The nodes with a universal over a chained role from which a path of that role leads to a node without its
 filler. Following paths forwards pays off only for few such nodes. -/
@@ -333,15 +583,25 @@ def checkWithoutAutomaton (acc : StatusAcc) (x : StatusCtx p) (paths : PathConse
     for v in bad do acc := acc.mark v 6
   return acc
 
-/-- Existentials on the left of axioms, and universals over chained roles. -/
-def checkChains (acc : StatusAcc) (x : StatusCtx p) (paths : PathConsequences) : StatusAcc :=
+/-- Existentials on the left of axioms, and universals over chained roles.
+    When `treeExact = true`, uses tree-exact 2-way `(Up | Down) + RT` closure (falling back cleanly
+    to collapsed closure if `RTTable` exceeds `rtPairCap`). -/
+def checkChains (acc : StatusAcc) (x : StatusCtx p) (paths : PathConsequences)
+    (treeExact : Bool := true) : StatusAcc :=
   let t := x.c.table
   let lefts := x.c.tbox.toList.map Prod.fst
   let antecedents := collectAntecedentExistentials t (lefts.length + 2 * t.nodes.size + 1) lefts {} #[]
   match paths.auto? with
   | some auto =>
     let m := ChainAutomaton.build auto
-    (acc.checkAntecedentExists x m antecedents).checkChainUniversals x m
+    if treeExact then
+      let rt := Verification.buildRTTable x.c x.ix x.st acc.crit auto
+      if !rt.overflowed then
+        (acc.checkAntecedentExists x m antecedents (some rt)).checkChainUniversalsTree x m rt
+      else
+        (acc.checkAntecedentExists x m antecedents none).checkChainUniversals x m
+    else
+      (acc.checkAntecedentExists x m antecedents none).checkChainUniversals x m
   | none => acc.checkWithoutAutomaton x paths antecedents
 
 end StatusAcc

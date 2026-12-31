@@ -80,7 +80,8 @@ def spreadFlag (inn : Array (Array (Nat × Nat))) (watch : Array (Array Nat))
 
 /-- Saturation status (Tables 3–4): critical and tight nodes. Critical nodes make their predecessors critical, and
 those that depend on their individuals. -/
-def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (st : State) : Result :=
+def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConsequences) (st : State)
+    (treeExact : Bool := true) : Result :=
   let x := StatusCtx.build c ix st
   let n := x.numNodes
   let roles := CharRoles.build x
@@ -89,7 +90,7 @@ def statusWithPaths (c : CoreTBox p) (ix : CoreTBox.Index) (paths : PathConseque
     |>.checkNodes x
     |>.checkCharacteristics x roles
     |>.checkData x
-    |>.checkChains x paths
+    |>.checkChains x paths treeExact
     |>.checkUnsupportedAxioms x
     |>.checkNominalEdges x roles
   let watch := acc.negNomWatch.fold (init := st.nominalWatch) fun w r vs => w.modify r (· ++ vs)

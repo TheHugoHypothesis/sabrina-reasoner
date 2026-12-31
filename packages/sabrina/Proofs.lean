@@ -137,6 +137,7 @@ import Proofs.Kernel.SaturationCompleteness.CertifySatClosed
 import Proofs.Kernel.SaturationCompleteness.ClosedRel
 import Proofs.Kernel.SaturationCompleteness.ModelTheorem
 import Proofs.Kernel.SaturationCompleteness.Spec
+import Proofs.Kernel.SaturationCompleteness.TreeChains
 import Proofs.Kernel.SaturationCompleteness.TruthLemma
 import Proofs.Kernel.SaturationCompleteness.UnravelDomain
 import Proofs.Kernel.SaturationGraft

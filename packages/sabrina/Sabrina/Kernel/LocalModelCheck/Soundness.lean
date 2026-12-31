@@ -2345,7 +2345,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
                 exact .inr ⟨u₀, hu₀, rfl, by rw [hlocVisEq]; exact Std.HashSet.contains_iff_mem.mp hg2⟩
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, hvNd⟩ | ⟨hge, hlt⟩
       · rw [hlab_lt v hvlt] at hj
-        exact .inr (.inl (hSatAllClosed v hvSt hvNd hj))
+        obtain ⟨auto, hcert, hclA⟩ := hSatAllClosed v hvSt hvNd hj
+        exact .inr (.inl ⟨auto, hcert, .inl hclA⟩)
       · -- `v = n + u`
         obtain ⟨u, hu, rfl⟩ : ∃ u < m, v = n + u := ⟨v - n, by omega, by omega⟩
         rw [hlab_ge u hu] at hj
@@ -2395,7 +2396,7 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
                   exact (hcvSpec.2.2.1 j).mp (by rw [hlab_ge u hu]; exact hj)
                 obtain ⟨auto2, hcert2, hclCv⟩ := hSatAllClosed cv hcvSt hcvNd hjCv
                 have hcvIdem : canonNom c (graftState st g) (graftCrit crit g) cv = cv := hcvSpec.2.2.2
-                refine .inr (.inl ⟨auto2, hcert2, ?_⟩)
+                refine .inr (.inl ⟨auto2, hcert2, .inl ?_⟩)
                 unfold AutoAllClosed at hclCv ⊢
                 rwa [hcanEq, ← hcvIdem]
               · omega
@@ -2409,8 +2410,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
               have hcuLt : cu < m := (hcu.2.1 cu hcanU).1
               have hcanEq : canonNom c (graftState st g) (graftCrit crit g) (n + u) = n + cu := by
                 rw [hcu.1, hcanU]; rfl
-              refine .inr (.inl ⟨auto, hautoCert auto hautoEq,
-                hAutoAllClosed auto hautoEq ρ' g' (n + u) ?_ ?_⟩)
+              refine .inr (.inl ⟨auto, hautoCert auto hautoEq, .inl (
+                hAutoAllClosed auto hautoEq ρ' g' (n + u) ?_ ?_)⟩)
               · intro hnull
                 rw [hnull, Bool.not_true, Bool.false_or] at hnullB
                 rw [hcanEq, hlab_ge cu hcuLt]; exact Std.HashSet.contains_iff_mem.mp hnullB
@@ -3023,7 +3024,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
         | true =>
           have htr := hpm.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
           exact .inl <| Classical.byContradiction fun hkNot =>
-            hnoAuto (hAutoExistClosed v hv k r f (mem_of_arrayContainsSet htr) hrlt hkNot)
+            let ⟨auto, hcert, hclE⟩ := hAutoExistClosed v hv k r f (mem_of_arrayContainsSet htr) hrlt hkNot
+            hnoAuto ⟨auto, hcert, .inl hclE⟩
         | false =>
           rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩
           · simp only [graftState] at hin
@@ -3079,7 +3081,8 @@ theorem checkLocalModel_satClosed_root (c : CoreTBox p) (hcore : CoreProblem c)
           Std.HashSet.contains_iff_mem.mpr (mem_affSet_of_affected c hcore haffOk hrlt haffR)
         have htr := hpm.2; rw [hrAff, Bool.not_true, Bool.false_or] at htr
         exact .inl <| Classical.byContradiction fun hkNot =>
-          hnoAuto (hAutoExistClosed v hv k r f (mem_of_arrayContainsSet htr) hrlt hkNot)
+          let ⟨auto, hcert, hclE⟩ := hAutoExistClosed v hv k r f (mem_of_arrayContainsSet htr) hrlt hkNot
+          hnoAuto ⟨auto, hcert, .inl hclE⟩
     tboxSelf := by
       intro v hv k hklt r hnd ρ hlk hlo
       rcases (hact_iff v).mp hv with ⟨hvlt, hvSt, _⟩ | ⟨hge, hlt⟩

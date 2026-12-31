@@ -1,4 +1,5 @@
 import Sabrina.Kernel.SaturationCompleteness.CertifyLabels
+import Sabrina.Kernel.SaturationCompleteness.TreeChains
 
 namespace Sabrina.OWL2.SatGraph.Verification
 
@@ -43,9 +44,12 @@ def tboxMaps (t : Table) (toldMap : Std.HashMap Nat (Array Nat)) (posSet affSet 
         | _ => (cM, dM, eM, eRF, chE)
       else (cM, dM, eM, eRF, chE)
 
-/-- Sub-checker 7: all 6 TBox antecedent closure fields of `SatClosed` in O(|active| + |posSet| + |tbox|). -/
+/-- Sub-checker 7: all 6 TBox antecedent closure fields of `SatClosed` in O(|active| + |posSet| + |tbox|).
+    When `rt? = some rt`, verifies chain-affected antecedent existentials with tree-exact
+    `checkTreeChainExistAuto` instead of collapsed `checkChainExistAuto`. -/
 def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array Bool)
-    (posSet affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable) : Bool :=
+    (posSet affSet : Std.HashSet Nat) (auto? : Option RoleAuto) (nomTbl : NomCanonTable)
+    (rt? : Option RTTable := none) : Bool :=
   let t := c.table
   let toldMap : Std.HashMap Nat (Array Nat) :=
     c.tbox.foldl (init := {}) fun m e => mapPush m e.1 e.2
@@ -81,7 +85,10 @@ def certTBox (c : CoreTBox p) (ix : CoreTBox.Index) (st : State) (crit : Array B
       match t.lookupRole r with | some ρ => (selfByRole.getD ρ #[]).contains k | none => true
     | _ => true
   let chainAutoOk := match auto? with
-    | some auto => checkChainExistAuto ix st crit auto nomTbl chainExistTriples
+    | some auto =>
+      match rt? with
+      | some rt => checkTreeChainExistAuto c ix st crit auto nomTbl rt chainExistTriples
+      | none => checkChainExistAuto ix st crit auto nomTbl chainExistTriples
     | none => true
   let nodesOk := parAllRangeC st.rep.size fun v =>
     if !isActive st crit v then true
@@ -327,7 +334,37 @@ def certifySatClosedWith (c : CoreTBox p) (st : State) (crit : Array Bool)
       certABox c ix st crit affSet &&
       certKeys c ix st crit affSet)
 
+/-- Tree-exact variant of `certifySatClosedWith`, reusing a verified `RTTable` and a shared
+    `dualArr` across `certLabelsBasicD`, `certLabelsTreeChainMaxNodesD`, and `certTBoxAnteD`. -/
+def certifySatClosedTreeWith (c : CoreTBox p) (st : State) (crit : Array Bool)
+    (posSet : Std.HashSet Nat) (affSet : Std.HashSet Nat)
+    (auto : RoleAuto) (nomTbl : NomCanonTable) (rt : RTTable) : Bool :=
+  let ix := c.index
+  let dualArr := mkDualArr c
+  let visByPair := buildTreeChainAllVis c ix st crit affSet auto nomTbl rt
+  parAnd5 (decide (st.rep.size ≥ 2048))
+    (fun () =>
+      certSizesAndNodes c st crit &&
+      certEdges c st crit)
+    (fun () =>
+      certLoopsAndChars c ix st crit affSet &&
+      certLabelsBasicD c ix st crit affSet dualArr)
+    (fun () =>
+      certTreeChainAllVisOk c ix st crit auto nomTbl rt visByPair &&
+      certLabelsTreeChainMaxNodesD c ix st crit affSet auto nomTbl visByPair dualArr)
+    (fun () =>
+      certNominals c ix st crit &&
+      certData c st crit posSet)
+    (fun () =>
+      certTBox c ix st crit posSet affSet (some auto) nomTbl (some rt) &&
+      certTBoxAnteD c st crit dualArr &&
+      certABox c ix st crit affSet &&
+      certKeys c ix st crit affSet)
+
 /-- Executable O(|active graph|) verifier for `SatClosed c st crit`.
+    Uses tree-exact 2-way chain closure (`RTTable` + 1-bit `Up`/`Down` direction) whenever a
+    certified `RoleAuto` is present and `RTTable` stays within `rtPairCap`, falling back cleanly
+    to the collapsed checker otherwise.
     On large graphs (`st.rep.size ≥ 2048`), independent closure checks run concurrently via
     `Task.spawn` (kernel-definitionally equal to the sequential conjunction). -/
 def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
@@ -346,7 +383,16 @@ def certifySatClosed (c : CoreTBox p) (st : State) (crit : Array Bool) : Bool :=
   checkPosSetClosed c posSet &&
   checkAffSetClosed c ix affSet &&
   nomTblOk &&
-  certifySatClosedWith c st crit posSet affSet auto? nomTbl none
+  match auto? with
+  | some auto =>
+    let rt := buildRTTable c ix st crit auto
+    if !rt.overflowed then
+      checkRTTable c ix st crit auto rt &&
+      certifySatClosedTreeWith c st crit posSet affSet auto nomTbl rt
+    else
+      certifySatClosedWith c st crit posSet affSet auto? nomTbl none
+  | none =>
+    certifySatClosedWith c st crit posSet affSet auto? nomTbl none
 
 /-- Diagnostic only (no proof uses it): the individual checks of `certifySatClosed`, by name. -/
 def certifySatClosedParts (c : CoreTBox p) (st : State) (crit : Array Bool) : List (String × Bool) :=

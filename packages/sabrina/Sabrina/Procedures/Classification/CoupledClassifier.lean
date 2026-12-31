@@ -1517,17 +1517,22 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)])
     else
-      let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state res.critical
+      -- `LocalCertCtx` certifies collapsed chain closure on `stBase`; when chains are present,
+      -- tighten `critLocal` with collapsed chain status so V-path-saved nodes do not fail `certLocalCertCtx`.
+      let critLocal :=
+        if p.chains.isEmpty || auto?.isNone then res.critical
+        else (statusWithPaths core ix { auto? } res.state false).critical
+      let ctx := Observability.timed "coupled.build_ctx" fun _ => buildLocalCertCtx core ix res.state critLocal
       -- When an ABox individual is critical or memory is tight, check `ctxOk` before building `sharedRaw`
       -- so we do not waste time or peak RAM building `sharedRaw` in parallel.
       par2IfSeq (hasCritABox || Observability.memoryTight namedClasses.length)
         (fun _ => Observability.timed "coupled.certify_ctx"
-          (fun _ => certLocalCertCtx core ix res.state res.critical ctx) (fun b => [("ok", .bool b)]))
+          (fun _ => certLocalCertCtx core ix res.state critLocal ctx) (fun b => [("ok", .bool b)]))
         (fun _ => Observability.timed "coupled.shared_models"
-          (fun _ => coupledSharedRaw core ix res res.state res.critical ctx numWorkers params)
+          (fun _ => coupledSharedRaw core ix res res.state critLocal ctx numWorkers params)
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
         (fun sharedRaw => Observability.timed "coupled.per_class"
-          (fun _ => coupledSolveWithBase core ix res res.state res.critical ctx numWorkers params namedClasses
+          (fun _ => coupledSolveWithBase core ix res res.state critLocal ctx numWorkers params namedClasses
             sig sharedRaw (some ctx) sharedRaw.1)
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))

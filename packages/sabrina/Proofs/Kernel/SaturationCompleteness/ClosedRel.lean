@@ -874,6 +874,773 @@ theorem autoExistClosed_contradiction {c : CoreTBox p} {st : State} {crit : Arra
           (ih q' z₁ (.step hreach hstA) haw' hp')
   exact hnotB (hind w (auto.init.getD ρ 0) x (.refl _) haw0 hpath0)
 
+/-! #### Tree-exact 2-way chain closure (`TreeAutoAllClosed`, `TreeAutoExistClosed`) -/
+
+private def rawDepth : RawObj → Nat
+  | .root => 0
+  | .nom _ => 0
+  | .child p _ _ _ => rawDepth p + 1
+
+private inductive RawAnc : RawObj → RawObj → Prop
+  | refl (x : RawObj) : RawAnc x x
+  | child {a p : RawObj} {g k w : Nat} : RawAnc a p → RawAnc a (.child p g k w)
+
+private theorem RawAnc.depth_le {a b : RawObj} (h : RawAnc a b) : rawDepth a ≤ rawDepth b := by
+  induction h with
+  | refl => exact Nat.le_refl _
+  | child _ ih => exact Nat.le_succ_of_le ih
+
+private theorem RawAnc.not_nom_of_child {p : RawObj} {g k w r : Nat}
+    (h : RawAnc (.child p g k w) (.nom r)) : False := by
+  cases h
+
+private theorem RawAnc.not_parent {p : RawObj} {g k w : Nat}
+    (h : RawAnc (.child p g k w) p) : False := by
+  have hd := h.depth_le
+  simp [rawDepth] at hd
+  omega
+
+private theorem RawAnc.of_child_ne {a p : RawObj} {g k w : Nat}
+    (h : RawAnc a (.child p g k w)) (hne : RawObj.child p g k w ≠ a) : RawAnc a p := by
+  cases h with
+  | refl => exact absurd rfl hne
+  | child hp => exact hp
+
+private def AutoPath (auto : RoleAuto) : Nat → List Nat → Nat → Prop
+  | q, [], qEnd => q = qEnd
+  | q, a :: rest, qEnd => ∃ q', (auto.step.getD q {})[a]? = some q' ∧ AutoPath auto q' rest qEnd
+
+private theorem AutoPath.reach {auto : RoleAuto} {q0 q1 q2 : Nat} {w : List Nat}
+    (hr : AutoReach auto q0 q1) (hp : AutoPath auto q1 w q2) : AutoReach auto q0 q2 := by
+  induction w generalizing q1 with
+  | nil => subst hp; exact hr
+  | cons a rest ih =>
+    obtain ⟨q', hst, hp'⟩ := hp
+    exact ih (.step hr hst) hp'
+
+private def SubtreePath {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (a : RawObj) :
+    List Nat → UnravelObj c st crit v₀ hcl → UnravelObj c st crit v₀ hcl → Prop
+  | [], x, y => x = y ∧ RawAnc a x.val
+  | r :: rest, x, y =>
+      RawAnc a x.val ∧
+      ∃ z, r < c.table.roles.size ∧ rawRel c st crit v₀ hcl (c.role r) x z ∧
+        SubtreePath a rest z y
+
+private def NoReturnToParent {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (a : RawObj) :
+    List Nat → UnravelObj c st crit v₀ hcl → UnravelObj c st crit v₀ hcl → Prop
+  | [], x, y => x = y ∧ RawAnc a x.val
+  | r :: rest, x, y =>
+      RawAnc a x.val ∧
+      ∃ z, r < c.table.roles.size ∧ rawRel c st crit v₀ hcl (c.role r) x z ∧
+        (((∃ rnom, z.val = .nom rnom) ∧
+          CanonDownStep c st crit (objProj x) r (objProj z) ∧
+          CanonRevDownStep c st crit (objProj z) r (objProj x) ∧
+          rawIdPath c st crit v₀ hcl rest z y) ∨
+         (RawAnc a z.val ∧ NoReturnToParent a rest z y))
+
+private theorem rawIdPath_of_noReturn {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} {a : RawObj} {w : List Nat}
+    {x y : UnravelObj c st crit v₀ hcl} (h : NoReturnToParent a w x y) :
+    rawIdPath c st crit v₀ hcl w x y := by
+  induction w generalizing x with
+  | nil => exact h.1
+  | cons r rest ih =>
+    obtain ⟨_, z, hrlt, hraw, hdisj⟩ := h
+    refine ⟨z, hrlt, hraw, ?_⟩
+    rcases hdisj with ⟨_, _, _, hp⟩ | ⟨_, hnr⟩
+    · exact hp
+    · exact ih hnr
+
+private theorem split_subtree_exit {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    {x y : UnravelObj c st crit v₀ hcl} {g k w' : Nat}
+    {z₀ : UnravelObj c st crit v₀ hcl} (hz₀ : z₀.val = .child x.val g k w') :
+    ∀ (rest : List Nat) (z : UnravelObj c st crit v₀ hcl) (q : Nat),
+      RawAnc z₀.val z.val →
+      AutoWord auto q rest →
+      rawIdPath c st crit v₀ hcl rest z y →
+      NoReturnToParent z₀.val rest z y ∨
+      ∃ w₁ b w₂ qMid qAfter,
+        rest = w₁ ++ b :: w₂ ∧
+        SubtreePath z₀.val w₁ z z₀ ∧
+        AutoPath auto q w₁ qMid ∧
+        (auto.step.getD qMid {})[b]? = some qAfter ∧
+        b < c.table.roles.size ∧
+        (∃ e2 ∈ (st.out.getD (objProj x) #[]).toList,
+          e2.group = g ∧ c.index.inverse.getD e2.role e2.role = b) ∧
+        AutoWord auto qAfter w₂ ∧
+        rawIdPath c st crit v₀ hcl w₂ x y := by
+  intro rest
+  induction rest with
+  | nil =>
+    intro z q hanc _ hp
+    exact .inl ⟨hp, hanc⟩
+  | cons r rest' ih =>
+    intro z q hanc haw hp
+    cases haw with
+    | @cons _ _ q' _ hstA haw' =>
+      obtain ⟨z', hrlt, hraw0, hp'⟩ := hp
+      rcases hraw0 with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g1, k1, w1, hz', e, he, hg1, hk1, hcr⟩ |
+        ⟨g1, k1, u1, hzChild, e, he, hg1, hk1, hcr⟩ | ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
+        ⟨rnom, hzNom, _, _, _, _⟩
+      · -- Loop
+        have hraw : rawRel c st crit v₀ hcl (c.role r) z z := Or.inl ⟨rfl, ρ, hρ, hcr⟩
+        rcases ih z q' hanc haw' hp' with hnr | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp, hap, hstb, hblt, he2, haw2, hp2⟩
+        · exact .inl ⟨hanc, z, hrlt, hraw, .inr ⟨hanc, hnr⟩⟩
+        · exact .inr ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+            ⟨hanc, z, hrlt, hraw, hsp⟩, ⟨q', hstA, hap⟩, hstb, hblt, he2, haw2, hp2⟩
+      · -- Down tree edge
+        have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inl ⟨g1, k1, w1, hz', e, he, hg1, hk1, hcr⟩)
+        have hanc' : RawAnc z₀.val z'.val := by rw [hz']; exact .child hanc
+        rcases ih z' q' hanc' haw' hp' with hnr | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp, hap, hstb, hblt, he2, haw2, hp2⟩
+        · exact .inl ⟨hanc, z', hrlt, hraw, .inr ⟨hanc', hnr⟩⟩
+        · exact .inr ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+            ⟨hanc, z', hrlt, hraw, hsp⟩, ⟨q', hstA, hap⟩, hstb, hblt, he2, haw2, hp2⟩
+      · -- Up tree edge
+        have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inr (.inl ⟨g1, k1, u1, hzChild, e, he, hg1, hk1, hcr⟩))
+        by_cases hzeq : z.val = z₀.val
+        · have hzEq : z = z₀ := Subtype.ext hzeq
+          have hchEq : RawObj.child z'.val g1 k1 u1 = RawObj.child x.val g k w' := by
+            rw [← hzChild, hzeq, hz₀]
+          injection hchEq with hpx hgEq _ _
+          have hz'Eq : z' = x := Subtype.ext hpx
+          subst hzEq; rw [hz'Eq] at he hp'
+          have hwf := hcl.outWf _ x.2.active e he
+          have hinv := c.index_inverse_sound hwf.2.1
+          have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role r := by
+            have h2 := hinv.2
+            change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+            rw [h2, hcr, flipRole_flip]
+          have hbEq : c.index.inverse.getD e.role e.role = r :=
+            hcore.canon.role_inj hinv.1 hrlt hinvRole
+          exact .inr ⟨[], r, rest', q, q', rfl, ⟨rfl, .refl _⟩, rfl, hstA, hrlt,
+            ⟨e, he, hg1.trans hgEq, hbEq⟩, haw', hp'⟩
+        · have hanc' : RawAnc z₀.val z'.val :=
+            RawAnc.of_child_ne (hzChild ▸ hanc) (hzChild ▸ hzeq)
+          rcases ih z' q' hanc' haw' hp' with hnr | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp, hap, hstb, hblt, he2, haw2, hp2⟩
+          · exact .inl ⟨hanc, z', hrlt, hraw, .inr ⟨hanc', hnr⟩⟩
+          · exact .inr ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+              ⟨hanc, z', hrlt, hraw, hsp⟩, ⟨q', hstA, hap⟩, hstb, hblt, he2, haw2, hp2⟩
+      · -- Forward nominal edge
+        have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inr (.inr (.inl ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩)))
+        have hwAct := hcl.activeOut _ z.2.active e he
+        have hwf := hcl.outWf _ z.2.active e he
+        have hreEq : e.role = r := hcore.canon.role_inj hwf.2.1 hrlt hcr
+        have hwCan : canonNom c st crit e.target = objProj z' := by
+          simp only [objProj, hzNom, rawProj]
+          exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+        have hdown : CanonDownStep c st crit (objProj z) r (objProj z') :=
+          ⟨e, he, hwAct, hreEq, hwCan⟩
+        have hrevDown : CanonRevDownStep c st crit (objProj z') r (objProj z) :=
+          ⟨e.target, hwAct, hwCan, hreEq ▸ hwf.2.2.2.1⟩
+        exact .inl ⟨hanc, z', hrlt, hraw, .inl ⟨⟨rnom, hzNom⟩, hdown, hrevDown, hp'⟩⟩
+      · -- Backward nominal edge: impossible since `z₀.val = .child ...` and `RawAnc z₀.val z.val`
+        rw [hz₀, hzNom] at hanc
+        exact False.elim hanc.not_nom_of_child
+
+private theorem split_subtree_of_noReturn {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    {rootA : RawObj} {x y : UnravelObj c st crit v₀ hcl} {g k w' : Nat}
+    {z₀ : UnravelObj c st crit v₀ hcl} (hz₀ : z₀.val = .child x.val g k w')
+    (_hnoNomX : ∀ r, x.val ≠ .nom r) :
+    ∀ (rest : List Nat) (z : UnravelObj c st crit v₀ hcl) (q : Nat),
+      RawAnc z₀.val z.val →
+      AutoWord auto q rest →
+      NoReturnToParent rootA rest z y →
+      NoReturnToParent z₀.val rest z y ∨
+      ∃ w₁ b w₂ qMid qAfter,
+        rest = w₁ ++ b :: w₂ ∧
+        SubtreePath z₀.val w₁ z z₀ ∧
+        AutoPath auto q w₁ qMid ∧
+        (auto.step.getD qMid {})[b]? = some qAfter ∧
+        b < c.table.roles.size ∧
+        (∃ e2 ∈ (st.out.getD (objProj x) #[]).toList,
+          e2.group = g ∧ c.index.inverse.getD e2.role e2.role = b) ∧
+        AutoWord auto qAfter w₂ ∧
+        NoReturnToParent rootA w₂ x y := by
+  intro rest
+  induction rest with
+  | nil =>
+    intro z q hanc _ hnr
+    exact .inl ⟨hnr.1, hanc⟩
+  | cons r rest' ih =>
+    intro z q hanc haw hnr
+    cases haw with
+    | @cons _ _ q' _ hstA haw' =>
+      obtain ⟨_, z', hrlt, hraw0, hdisj⟩ := hnr
+      rcases hdisj with ⟨⟨rnom, hzNom⟩, hdown, hrevDown, hp'⟩ | ⟨_, hnr'⟩
+      · exact .inl ⟨hanc, z', hrlt, hraw0, .inl ⟨⟨rnom, hzNom⟩, hdown, hrevDown, hp'⟩⟩
+      · rcases hraw0 with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g1, k1, w1, hz', e, he, hg1, hk1, hcr⟩ |
+          ⟨g1, k1, u1, hzChild, e, he, hg1, hk1, hcr⟩ | ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
+          ⟨rnom, hzNom, _, _, _, _⟩
+        · have hraw : rawRel c st crit v₀ hcl (c.role r) z z := Or.inl ⟨rfl, ρ, hρ, hcr⟩
+          rcases ih z q' hanc haw' hnr' with h1 | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp, hap, hstb, hblt, he2, haw2, hnr2⟩
+          · exact .inl ⟨hanc, z, hrlt, hraw, .inr ⟨hanc, h1⟩⟩
+          · exact .inr ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+              ⟨hanc, z, hrlt, hraw, hsp⟩, ⟨q', hstA, hap⟩, hstb, hblt, he2, haw2, hnr2⟩
+        · have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inl ⟨g1, k1, w1, hz', e, he, hg1, hk1, hcr⟩)
+          have hanc' : RawAnc z₀.val z'.val := by rw [hz']; exact .child hanc
+          rcases ih z' q' hanc' haw' hnr' with h1 | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp, hap, hstb, hblt, he2, haw2, hnr2⟩
+          · exact .inl ⟨hanc, z', hrlt, hraw, .inr ⟨hanc', h1⟩⟩
+          · exact .inr ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+              ⟨hanc, z', hrlt, hraw, hsp⟩, ⟨q', hstA, hap⟩, hstb, hblt, he2, haw2, hnr2⟩
+        · have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inr (.inl ⟨g1, k1, u1, hzChild, e, he, hg1, hk1, hcr⟩))
+          by_cases hzeq : z.val = z₀.val
+          · have hzEq : z = z₀ := Subtype.ext hzeq
+            have hchEq : RawObj.child z'.val g1 k1 u1 = RawObj.child x.val g k w' := by
+              rw [← hzChild, hzeq, hz₀]
+            injection hchEq with hpx hgEq _ _
+            have hz'Eq : z' = x := Subtype.ext hpx
+            subst hzEq; rw [hz'Eq] at he hnr'
+            have hwf := hcl.outWf _ x.2.active e he
+            have hinv := c.index_inverse_sound hwf.2.1
+            have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role r := by
+              have h2 := hinv.2
+              change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+              rw [h2, hcr, flipRole_flip]
+            have hbEq : c.index.inverse.getD e.role e.role = r :=
+              hcore.canon.role_inj hinv.1 hrlt hinvRole
+            exact .inr ⟨[], r, rest', q, q', rfl, ⟨rfl, .refl _⟩, rfl, hstA, hrlt,
+              ⟨e, he, hg1.trans hgEq, hbEq⟩, haw', hnr'⟩
+          · have hanc' : RawAnc z₀.val z'.val :=
+              RawAnc.of_child_ne (hzChild ▸ hanc) (hzChild ▸ hzeq)
+            rcases ih z' q' hanc' haw' hnr' with h1 | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp, hap, hstb, hblt, he2, haw2, hnr2⟩
+            · exact .inl ⟨hanc, z', hrlt, hraw, .inr ⟨hanc', h1⟩⟩
+            · exact .inr ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+                ⟨hanc, z', hrlt, hraw, hsp⟩, ⟨q', hstA, hap⟩, hstb, hblt, he2, haw2, hnr2⟩
+        · have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inr (.inr (.inl ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩)))
+          have hwAct := hcl.activeOut _ z.2.active e he
+          have hwf := hcl.outWf _ z.2.active e he
+          have hreEq : e.role = r := hcore.canon.role_inj hwf.2.1 hrlt hcr
+          have hwCan : canonNom c st crit e.target = objProj z' := by
+            simp only [objProj, hzNom, rawProj]
+            exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+          exact .inl ⟨hanc, z', hrlt, hraw, .inl ⟨⟨rnom, hzNom⟩,
+            ⟨e, he, hwAct, hreEq, hwCan⟩, ⟨e.target, hwAct, hwCan, hreEq ▸ hwf.2.2.2.1⟩,
+            rawIdPath_of_noReturn hnr'⟩⟩
+        · rw [hz₀, hzNom] at hanc
+          exact False.elim hanc.not_nom_of_child
+
+private theorem split_subtree_of_subtree {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    {u : UnravelObj c st crit v₀ hcl} {g k w' : Nat}
+    {z₀ : UnravelObj c st crit v₀ hcl} (hz₀ : z₀.val = .child u.val g k w')
+    (huCh : ∃ p' g' k' w'', u.val = .child p' g' k' w'')
+    {qEnd : Nat} :
+    ∀ (rest : List Nat) (z : UnravelObj c st crit v₀ hcl) (q : Nat),
+      RawAnc z₀.val z.val →
+      AutoPath auto q rest qEnd →
+      SubtreePath u.val rest z u →
+      ∃ w₁ b w₂ qMid qAfter,
+        rest = w₁ ++ b :: w₂ ∧
+        SubtreePath z₀.val w₁ z z₀ ∧
+        AutoPath auto q w₁ qMid ∧
+        (auto.step.getD qMid {})[b]? = some qAfter ∧
+        b < c.table.roles.size ∧
+        (∃ e2 ∈ (st.out.getD (objProj u) #[]).toList,
+          e2.group = g ∧ c.index.inverse.getD e2.role e2.role = b) ∧
+        AutoPath auto qAfter w₂ qEnd ∧
+        SubtreePath u.val w₂ u u := by
+  intro rest
+  induction rest with
+  | nil =>
+    intro z q hanc _ hsp
+    have hzu : z = u := hsp.1
+    rw [hzu, hz₀] at hanc
+    exact False.elim hanc.not_parent
+  | cons r rest' ih =>
+    intro z q hanc hap hsp
+    obtain ⟨q', hstA, hap'⟩ := hap
+    obtain ⟨hancU, z', hrlt, hraw0, hsp'⟩ := hsp
+    rcases hraw0 with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g1, k1, w1, hz', e, he, hg1, hk1, hcr⟩ |
+      ⟨g1, k1, u1, hzChild, e, he, hg1, hk1, hcr⟩ | ⟨rnom, hzNom, _, _, _, _⟩ |
+      ⟨rnom, hzNom, _, _, _, _⟩
+    · have hraw : rawRel c st crit v₀ hcl (c.role r) z z := Or.inl ⟨rfl, ρ, hρ, hcr⟩
+      obtain ⟨w₁, b, w₂, qMid, qAfter, heq, h1, h2, h3, h4, h5, h6, h7⟩ := ih z q' hanc hap' hsp'
+      exact ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+        ⟨hanc, z, hrlt, hraw, h1⟩, ⟨q', hstA, h2⟩, h3, h4, h5, h6, h7⟩
+    · have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inl ⟨g1, k1, w1, hz', e, he, hg1, hk1, hcr⟩)
+      have hanc' : RawAnc z₀.val z'.val := by rw [hz']; exact .child hanc
+      obtain ⟨w₁, b, w₂, qMid, qAfter, heq, h1, h2, h3, h4, h5, h6, h7⟩ := ih z' q' hanc' hap' hsp'
+      exact ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+        ⟨hanc, z', hrlt, hraw, h1⟩, ⟨q', hstA, h2⟩, h3, h4, h5, h6, h7⟩
+    · have hraw : rawRel c st crit v₀ hcl (c.role r) z z' := Or.inr (.inr (.inl ⟨g1, k1, u1, hzChild, e, he, hg1, hk1, hcr⟩))
+      by_cases hzeq : z.val = z₀.val
+      · have hzEq : z = z₀ := Subtype.ext hzeq
+        have hchEq : RawObj.child z'.val g1 k1 u1 = RawObj.child u.val g k w' := by
+          rw [← hzChild, hzeq, hz₀]
+        injection hchEq with hpx hgEq _ _
+        have hz'Eq : z' = u := Subtype.ext hpx
+        subst hzEq; rw [hz'Eq] at he hsp'
+        have hwf := hcl.outWf _ u.2.active e he
+        have hinv := c.index_inverse_sound hwf.2.1
+        have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role r := by
+          have h2 := hinv.2
+          change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+          rw [h2, hcr, flipRole_flip]
+        have hbEq : c.index.inverse.getD e.role e.role = r :=
+          hcore.canon.role_inj hinv.1 hrlt hinvRole
+        exact ⟨[], r, rest', q, q', rfl, ⟨rfl, .refl _⟩, rfl, hstA, hrlt,
+          ⟨e, he, hg1.trans hgEq, hbEq⟩, hap', hsp'⟩
+      · have hanc' : RawAnc z₀.val z'.val :=
+          RawAnc.of_child_ne (hzChild ▸ hanc) (hzChild ▸ hzeq)
+        obtain ⟨w₁, b, w₂, qMid, qAfter, heq, h1, h2, h3, h4, h5, h6, h7⟩ := ih z' q' hanc' hap' hsp'
+        exact ⟨r :: w₁, b, w₂, qMid, qAfter, by simp [heq],
+          ⟨hanc, z', hrlt, hraw, h1⟩, ⟨q', hstA, h2⟩, h3, h4, h5, h6, h7⟩
+    · -- Forward nominal: impossible because `SubtreePath u.val rest' z' u` needs `RawAnc u.val z'.val`
+      have hancZ' : RawAnc u.val z'.val := by
+        cases rest' with
+        | nil => exact hsp'.2
+        | cons _ _ => exact hsp'.1
+      obtain ⟨p', g', k', w'', huC⟩ := huCh
+      rw [huC, hzNom] at hancZ'
+      exact False.elim hancZ'.not_nom_of_child
+    · rw [hz₀, hzNom] at hanc
+      exact False.elim hanc.not_nom_of_child
+
+private theorem subtree_roundtrip {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto} :
+    ∀ (n : Nat) (w : List Nat), w.length ≤ n →
+    ∀ (u : UnravelObj c st crit v₀ hcl) (q1 q2 : Nat),
+      (∃ p' g' k' w'', u.val = .child p' g' k' w'') →
+      SubtreePath u.val w u u →
+      AutoPath auto q1 w q2 →
+      RoundTrip c st crit auto (objProj u) q1 q2 := by
+  intro n
+  induction n with
+  | zero =>
+    intro w hlen u q1 q2 _ _ hap
+    cases w with
+    | nil => subst hap; exact .refl _ _
+    | cons _ _ => simp at hlen
+  | succ n ih =>
+    intro w hlen u q1 q2 huCh hsp hap
+    cases w with
+    | nil => subst hap; exact .refl _ _
+    | cons a rest =>
+      obtain ⟨q', hstA, hap'⟩ := hap
+      obtain ⟨_, z₁, halt, hraw, hsp'⟩ := hsp
+      have hancZ₁ : RawAnc u.val z₁.val := by
+        cases rest with
+        | nil => exact hsp'.2
+        | cons _ _ => exact hsp'.1
+      rcases hraw with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g, k, w', hz₁, e1, he1, hg, _, hcr⟩ |
+        ⟨g, k, u1, huChild, _, _, _, _, _⟩ | ⟨rnom, hzNom, _, _, _, _⟩ |
+        ⟨rnom, huNom, _, _, _, _⟩
+      · have hρEq : ρ = a := hcore.canon.role_inj (hcl.loopsWf _ u.2.active ρ hρ) halt hcr
+        subst hρEq
+        exact .trans (.loop hρ hstA)
+          (ih rest (by simp at hlen; omega) u q' q2 huCh hsp' hap')
+      · have ht := rawRel_child_target_eq hz₁ he1 hg
+        have hwf1 := hcl.outWf _ u.2.active e1 he1
+        have hre1 : e1.role = a := hcore.canon.role_inj hwf1.2.1 halt hcr
+        subst hre1
+        have hnoNomZ₁ : ¬ hasPosNom c st e1.target := by
+          rw [ht]
+          have := z₁.2; rw [hz₁] at this
+          cases this with | child _ hno _ => simpa [objProj, hz₁, rawProj] using hno
+        obtain ⟨w₁, b, w₂, qMid, qAfter, heq, hsp1, hap1, hstb, _, ⟨e2, he2, hg2, hbEq⟩, hap2, hsp2⟩ :=
+          split_subtree_of_subtree hcore hz₁ huCh rest z₁ q' (.refl _) hap' hsp'
+        have hlen1 : w₁.length ≤ n := by
+          have : rest.length = w₁.length + (w₂.length + 1) := by rw [heq]; simp
+          simp at hlen; omega
+        have hlen2 : w₂.length ≤ n := by
+          have : rest.length = w₁.length + (w₂.length + 1) := by rw [heq]; simp
+          simp at hlen; omega
+        have hrt1 : RoundTrip c st crit auto e1.target q' qMid := by
+          rw [ht]
+          exact ih w₁ hlen1 z₁ q' qMid ⟨u.val, g, k, w', hz₁⟩ hsp1 hap1
+        have hexc : RoundTrip c st crit auto (objProj u) q1 qAfter :=
+          .excursion he1 he2 (hg.trans hg2.symm) (hcl.activeOut _ u.2.active e1 he1)
+            hnoNomZ₁ hstA hrt1 (hbEq.symm ▸ hstb)
+        exact .trans hexc (ih w₂ hlen2 u qAfter q2 huCh hsp2 hap2)
+      · rw [huChild] at hancZ₁
+        exact False.elim hancZ₁.not_parent
+      · obtain ⟨p', g', k', w'', huC⟩ := huCh
+        rw [huC, hzNom] at hancZ₁
+        exact False.elim hancZ₁.not_nom_of_child
+      · obtain ⟨p', g', k', w'', huC⟩ := huCh
+        rw [huC] at huNom; cases huNom
+
+private theorem treeAutoAllClosed_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    (hcert : RoleAutoCert c auto) {ρ' g : Nat} (hρ' : ρ' < c.table.roles.size)
+    {x y : UnravelObj c st crit v₀ hcl}
+    (hclosed : TreeAutoAllClosed c st crit auto (objProj x) ρ' g)
+    (hrel : ClosedRel c st crit v₀ hcl (c.role ρ') x y) :
+    g ∈ st.labels.getD (objProj y) {} := by
+  obtain ⟨R, hstart, hacc, hRT, hUp, hDown⟩ := hclosed
+  rw [objProj_canonNom x] at hstart
+  obtain ⟨w, _, haw0, hpath0⟩ := closedRel_to_autoWord hcore hcert hρ' hrel
+  have hind : ∀ (n : Nat) (w : List Nat), w.length ≤ n →
+      ∀ (q : Nat) (d : Bool) (z : UnravelObj c st crit v₀ hcl),
+        R (objProj z) q d →
+        (d = true → NoReturnToParent z.val w z y ∧ ∀ r, z.val ≠ .nom r) →
+        AutoWord auto q w →
+        rawIdPath c st crit v₀ hcl w z y →
+        g ∈ st.labels.getD (objProj y) {} := by
+    intro n
+    induction n with
+    | zero =>
+      intro w hlen q d z hR _ haw hp
+      cases w with
+      | nil =>
+        cases hp; cases haw with | nil hnull => exact hacc (objProj y) q d hR hnull
+      | cons _ _ => simp at hlen
+    | succ n ih =>
+      intro w hlen q d z hR hdt haw hp
+      cases w with
+      | nil =>
+        cases hp; cases haw with | nil hnull => exact hacc (objProj y) q d hR hnull
+      | cons a rest =>
+        cases haw with
+        | @cons _ _ q' _ hstA haw' =>
+          cases d with
+          | false =>
+            obtain ⟨z₁, halt, hraw, hp'⟩ := hp
+            rcases hraw with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g1, k1, w1, hz₁, e1, he1, hg1, _, hcr⟩ |
+              ⟨g1, k1, u1, hzChild, e, he, hg1, _, hcr⟩ | ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
+              ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩
+            · -- Loop
+              have hρEq : ρ = a := hcore.canon.role_inj (hcl.loopsWf _ z.2.active ρ hρ) halt hcr
+              subst hρEq
+              exact ih rest (by simp at hlen; omega) q' false z (hRT _ _ _ false hR (.loop hρ hstA))
+                (by simp) haw' hp'
+            · -- Down tree edge
+              have ht := rawRel_child_target_eq hz₁ he1 hg1
+              have hwf1 := hcl.outWf _ z.2.active e1 he1
+              have hre1 : e1.role = a := hcore.canon.role_inj hwf1.2.1 halt hcr
+              subst hre1
+              have hnoNomZ₁ : ¬ hasPosNom c st (objProj z₁) := fun h => by
+                obtain ⟨r, hr⟩ := z₁.2.hasPosNom_iff.mp h; rw [hz₁] at hr; cases hr
+              rcases split_subtree_exit hcore hz₁ rest z₁ q' (.refl _) haw' hp' with
+                hnr | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp1, hap1, hstb, _, ⟨e2, he2, hg2, hbEq⟩, haw2, hp2⟩
+              · have hdown : CanonDownStep c st crit (objProj z) e1.role (objProj z₁) :=
+                  ⟨e1, he1, hcl.activeOut _ z.2.active e1 he1, rfl, by rw [ht]; exact z₁.2.canonNom_eq⟩
+                have hRz₁ : R (objProj z₁) q' true :=
+                  (hDown _ _ false hR _ _ z₁.2.active z₁.2.canonNom_eq hdown q' hstA).2 hnoNomZ₁
+                exact ih rest (by simp at hlen; omega) q' true z₁ hRz₁
+                  (fun _ => ⟨hnr, fun r hr => by rw [hz₁] at hr; cases hr⟩) haw' hp'
+              · have hrt1 : RoundTrip c st crit auto e1.target q' qMid := by
+                  rw [ht]
+                  exact subtree_roundtrip hcore w₁.length w₁ (Nat.le_refl _) z₁ q' qMid
+                    ⟨z.val, g1, k1, w1, hz₁⟩ hsp1 hap1
+                have hexc : RoundTrip c st crit auto (objProj z) q qAfter :=
+                  .excursion he1 he2 (hg1.trans hg2.symm) (hcl.activeOut _ z.2.active e1 he1)
+                    (ht.symm ▸ hnoNomZ₁) hstA hrt1 (hbEq.symm ▸ hstb)
+                have hlen2 : w₂.length ≤ n := by
+                  have : rest.length = w₁.length + (w₂.length + 1) := by rw [heq]; simp
+                  simp at hlen; omega
+                exact ih w₂ hlen2 qAfter false z (hRT _ _ _ false hR hexc) (by simp) haw2 hp2
+            · -- Up tree edge
+              have ht := rawRel_child_target_eq (x := z₁) (y := z) hzChild he hg1
+              have hwf := hcl.outWf _ z₁.2.active e he
+              have hinn := hwf.2.2.2.1; rw [ht] at hinn
+              have hinv := c.index_inverse_sound hwf.2.1
+              have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role a := by
+                have h2 := hinv.2
+                change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+                rw [h2, hcr, flipRole_flip]
+              have haEq : c.index.inverse.getD e.role e.role = a :=
+                hcore.canon.role_inj hinv.1 halt hinvRole
+              have hup : CanonUpStep c st crit (objProj z) a (objProj z₁) :=
+                ⟨objProj z, e.role, z.2.active, z.2.canonNom_eq, hinn, haEq⟩
+              exact ih rest (by simp at hlen; omega) q' false z₁
+                (hUp _ _ hR _ _ z₁.2.active z₁.2.canonNom_eq hup q' hstA) (by simp) haw' hp'
+            · -- Forward nominal edge
+              have hwAct := hcl.activeOut _ z.2.active e he
+              have hwf := hcl.outWf _ z.2.active e he
+              have hre : e.role = a := hcore.canon.role_inj hwf.2.1 halt hcr
+              have hwCan : canonNom c st crit e.target = objProj z₁ := by
+                simp only [objProj, hzNom, rawProj]
+                exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+              have hdown : CanonDownStep c st crit (objProj z) a (objProj z₁) :=
+                ⟨e, he, hwAct, hre, hwCan⟩
+              have hnomZ₁ : hasPosNom c st (objProj z₁) := z₁.2.hasPosNom_iff.mpr ⟨rnom, hzNom⟩
+              exact ih rest (by simp at hlen; omega) q' false z₁
+                ((hDown _ _ false hR _ _ z₁.2.active z₁.2.canonNom_eq hdown q' hstA).1 hnomZ₁)
+                (by simp) haw' hp'
+            · -- Backward nominal edge
+              have hwAct := hcl.activeOut _ z₁.2.active e he
+              have hwf := hcl.outWf _ z₁.2.active e he
+              have hwCan : canonNom c st crit e.target = objProj z := by
+                simp only [objProj, hzNom, rawProj]
+                exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+              have hinv := c.index_inverse_sound hwf.2.1
+              have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role a := by
+                have h2 := hinv.2
+                change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+                rw [h2, hcr, flipRole_flip]
+              have haEq : c.index.inverse.getD e.role e.role = a :=
+                hcore.canon.role_inj hinv.1 halt hinvRole
+              have hup : CanonUpStep c st crit (objProj z) a (objProj z₁) :=
+                ⟨e.target, e.role, hwAct, hwCan, hwf.2.2.2.1, haEq⟩
+              exact ih rest (by simp at hlen; omega) q' false z₁
+                (hUp _ _ hR _ _ z₁.2.active z₁.2.canonNom_eq hup q' hstA) (by simp) haw' hp'
+          | true =>
+            obtain ⟨hnr0, hnoNomZ⟩ := hdt rfl
+            obtain ⟨_, z₁, halt, hraw, hdisj⟩ := hnr0
+            rcases hdisj with ⟨⟨rnom, hzNom⟩, hdown, _, hp'⟩ | ⟨hancZ₁, hnr'⟩
+            · -- Forward nominal edge exits `NoReturnToParent` and resets `d = false`
+              have hnomZ₁ : hasPosNom c st (objProj z₁) := z₁.2.hasPosNom_iff.mpr ⟨rnom, hzNom⟩
+              exact ih rest (by simp at hlen; omega) q' false z₁
+                ((hDown _ _ true hR _ _ z₁.2.active z₁.2.canonNom_eq hdown q' hstA).1 hnomZ₁)
+                (by simp) haw' hp'
+            · rcases hraw with ⟨rfl, ρ, hρ, hcr⟩ | ⟨g1, k1, w1, hz₁, e1, he1, hg1, _, hcr⟩ |
+                ⟨_, _, _, hzChild, _, _, _, _, _⟩ | ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
+                ⟨rnom, hzNom, _, _, _, _⟩
+              · -- Loop
+                have hρEq : ρ = a := hcore.canon.role_inj (hcl.loopsWf _ z.2.active ρ hρ) halt hcr
+                subst hρEq
+                exact ih rest (by simp at hlen; omega) q' true z (hRT _ _ _ true hR (.loop hρ hstA))
+                  (fun _ => ⟨hnr', hnoNomZ⟩) haw' (rawIdPath_of_noReturn hnr')
+              · -- Down tree edge
+                have ht := rawRel_child_target_eq hz₁ he1 hg1
+                have hwf1 := hcl.outWf _ z.2.active e1 he1
+                have hre1 : e1.role = a := hcore.canon.role_inj hwf1.2.1 halt hcr
+                subst hre1
+                have hnoNomZ₁ : ¬ hasPosNom c st (objProj z₁) := fun h => by
+                  obtain ⟨r, hr⟩ := z₁.2.hasPosNom_iff.mp h; rw [hz₁] at hr; cases hr
+                rcases split_subtree_of_noReturn hcore hz₁ hnoNomZ rest z₁ q' (.refl _) haw' hnr' with
+                  hnr1 | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp1, hap1, hstb, _, ⟨e2, he2, hg2, hbEq⟩, haw2, hnr2⟩
+                · have hdown : CanonDownStep c st crit (objProj z) e1.role (objProj z₁) :=
+                    ⟨e1, he1, hcl.activeOut _ z.2.active e1 he1, rfl, by rw [ht]; exact z₁.2.canonNom_eq⟩
+                  have hRz₁ : R (objProj z₁) q' true :=
+                    (hDown _ _ true hR _ _ z₁.2.active z₁.2.canonNom_eq hdown q' hstA).2 hnoNomZ₁
+                  exact ih rest (by simp at hlen; omega) q' true z₁ hRz₁
+                    (fun _ => ⟨hnr1, fun r hr => by rw [hz₁] at hr; cases hr⟩) haw' (rawIdPath_of_noReturn hnr1)
+                · have hrt1 : RoundTrip c st crit auto e1.target q' qMid := by
+                    rw [ht]
+                    exact subtree_roundtrip hcore w₁.length w₁ (Nat.le_refl _) z₁ q' qMid
+                      ⟨z.val, g1, k1, w1, hz₁⟩ hsp1 hap1
+                  have hexc : RoundTrip c st crit auto (objProj z) q qAfter :=
+                    .excursion he1 he2 (hg1.trans hg2.symm) (hcl.activeOut _ z.2.active e1 he1)
+                      (ht.symm ▸ hnoNomZ₁) hstA hrt1 (hbEq.symm ▸ hstb)
+                  have hlen2 : w₂.length ≤ n := by
+                    have : rest.length = w₁.length + (w₂.length + 1) := by rw [heq]; simp
+                    simp at hlen; omega
+                  exact ih w₂ hlen2 qAfter true z (hRT _ _ _ true hR hexc)
+                    (fun _ => ⟨hnr2, hnoNomZ⟩) haw2 (rawIdPath_of_noReturn hnr2)
+              · -- Up tree edge: impossible because `RawAnc z.val z₁.val` and `z.val = .child z₁.val ...`
+                rw [hzChild] at hancZ₁
+                exact False.elim hancZ₁.not_parent
+              · -- Forward nominal edge
+                have hwAct := hcl.activeOut _ z.2.active e he
+                have hwf := hcl.outWf _ z.2.active e he
+                have hre : e.role = a := hcore.canon.role_inj hwf.2.1 halt hcr
+                have hwCan : canonNom c st crit e.target = objProj z₁ := by
+                  simp only [objProj, hzNom, rawProj]
+                  exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+                have hdown : CanonDownStep c st crit (objProj z) a (objProj z₁) :=
+                  ⟨e, he, hwAct, hre, hwCan⟩
+                have hnomZ₁ : hasPosNom c st (objProj z₁) := z₁.2.hasPosNom_iff.mpr ⟨rnom, hzNom⟩
+                exact ih rest (by simp at hlen; omega) q' false z₁
+                  ((hDown _ _ true hR _ _ z₁.2.active z₁.2.canonNom_eq hdown q' hstA).1 hnomZ₁)
+                  (by simp) haw' (rawIdPath_of_noReturn hnr')
+              · -- Backward nominal: impossible since `z.val ≠ .nom rnom`
+                exact False.elim (hnoNomZ rnom hzNom)
+  exact hind w.length w (Nat.le_refl _) (auto.init.getD ρ' 0) false x hstart (by simp) haw0 hpath0
+
+theorem treeAutoExistClosed_contradiction {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    (hcert : RoleAutoCert c auto) {ρ f : Nat} (hρ : ρ < c.table.roles.size)
+    {x y : UnravelObj c st crit v₀ hcl}
+    (hclosed : TreeAutoExistClosed c st crit auto (objProj x) ρ f)
+    (hrel : ClosedRel c st crit v₀ hcl (c.role ρ) x y)
+    (hf : f ∈ st.labels.getD (objProj y) {}) : False := by
+  obtain ⟨B, hnotB, haccB, hRTB, hUpB, hDownB⟩ := hclosed
+  rw [objProj_canonNom x] at hnotB
+  obtain ⟨w, _, haw0, hpath0⟩ := closedRel_to_autoWord hcore hcert hρ hrel
+  have hind : ∀ (n : Nat) (w : List Nat), w.length ≤ n →
+      ∀ (q : Nat) (d : Bool) (z : UnravelObj c st crit v₀ hcl),
+        AutoReach auto (auto.init.getD ρ 0) q →
+        (d = true → NoReturnToParent z.val w z y ∧ ∀ r, z.val ≠ .nom r) →
+        AutoWord auto q w →
+        rawIdPath c st crit v₀ hcl w z y →
+        B (objProj z) q d := by
+    intro n
+    induction n with
+    | zero =>
+      intro w hlen q d z hreach _ haw hp
+      cases w with
+      | nil =>
+        cases hp; cases haw with
+        | nil hnull => exact haccB (objProj y) q d y.2.active y.2.canonNom_eq hreach hnull hf
+      | cons _ _ => simp at hlen
+    | succ n ih =>
+      intro w hlen q d z hreach hdt haw hp
+      cases w with
+      | nil =>
+        cases hp; cases haw with
+        | nil hnull => exact haccB (objProj y) q d y.2.active y.2.canonNom_eq hreach hnull hf
+      | cons a rest =>
+        cases haw with
+        | @cons _ _ q' _ hstA haw' =>
+          cases d with
+          | false =>
+            obtain ⟨z₁, halt, hraw, hp'⟩ := hp
+            rcases hraw with ⟨rfl, ρ₀, hρ₀, hcr⟩ | ⟨g1, k1, w1, hz₁, e1, he1, hg1, _, hcr⟩ |
+              ⟨g1, k1, u1, hzChild, e, he, hg1, _, hcr⟩ | ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
+              ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩
+            · have hρEq : ρ₀ = a := hcore.canon.role_inj (hcl.loopsWf _ z.2.active ρ₀ hρ₀) halt hcr
+              subst hρEq
+              exact hRTB _ _ _ false z.2.active z.2.canonNom_eq hreach (.loop hρ₀ hstA)
+                (ih rest (by simp at hlen; omega) q' false z (.step hreach hstA) (by simp) haw' hp')
+            · have ht := rawRel_child_target_eq hz₁ he1 hg1
+              have hwf1 := hcl.outWf _ z.2.active e1 he1
+              have hre1 : e1.role = a := hcore.canon.role_inj hwf1.2.1 halt hcr
+              subst hre1
+              have hnoNomZ₁ : ¬ hasPosNom c st (objProj z₁) := fun h => by
+                obtain ⟨r, hr⟩ := z₁.2.hasPosNom_iff.mp h; rw [hz₁] at hr; cases hr
+              rcases split_subtree_exit hcore hz₁ rest z₁ q' (.refl _) haw' hp' with
+                hnr | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp1, hap1, hstb, _, ⟨e2, he2, hg2, hbEq⟩, haw2, hp2⟩
+              · have hrevDown : CanonRevDownStep c st crit (objProj z₁) e1.role (objProj z) :=
+                  ⟨objProj z₁, z₁.2.active, z₁.2.canonNom_eq, ht ▸ hwf1.2.2.2.1⟩
+                exact hDownB _ _ _ _ _ false z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                  hreach hrevDown hstA (.inr ⟨hnoNomZ₁,
+                    ih rest (by simp at hlen; omega) q' true z₁ (.step hreach hstA)
+                      (fun _ => ⟨hnr, fun r hr => by rw [hz₁] at hr; cases hr⟩) haw' hp'⟩)
+              · have hrt1 : RoundTrip c st crit auto e1.target q' qMid := by
+                  rw [ht]
+                  exact subtree_roundtrip hcore w₁.length w₁ (Nat.le_refl _) z₁ q' qMid
+                    ⟨z.val, g1, k1, w1, hz₁⟩ hsp1 hap1
+                have hexc : RoundTrip c st crit auto (objProj z) q qAfter :=
+                  .excursion he1 he2 (hg1.trans hg2.symm) (hcl.activeOut _ z.2.active e1 he1)
+                    (ht.symm ▸ hnoNomZ₁) hstA hrt1 (hbEq.symm ▸ hstb)
+                have hreachAfter : AutoReach auto (auto.init.getD ρ 0) qAfter :=
+                  .step (hap1.reach (.step hreach hstA)) hstb
+                have hlen2 : w₂.length ≤ n := by
+                  have : rest.length = w₁.length + (w₂.length + 1) := by rw [heq]; simp
+                  simp at hlen; omega
+                exact hRTB _ _ _ false z.2.active z.2.canonNom_eq hreach hexc
+                  (ih w₂ hlen2 qAfter false z hreachAfter (by simp) haw2 hp2)
+            · have ht := rawRel_child_target_eq (x := z₁) (y := z) hzChild he hg1
+              have hwf := hcl.outWf _ z₁.2.active e he
+              have htAct := hcl.activeOut _ z₁.2.active e he
+              have htCan : canonNom c st crit e.target = objProj z := by rw [ht]; exact z.2.canonNom_eq
+              have hinv := c.index_inverse_sound hwf.2.1
+              have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role a := by
+                have h2 := hinv.2
+                change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+                rw [h2, hcr, flipRole_flip]
+              have haEq : c.index.inverse.getD e.role e.role = a :=
+                hcore.canon.role_inj hinv.1 halt hinvRole
+              have hrevUp : CanonRevUpStep c st crit (objProj z₁) a (objProj z) :=
+                ⟨e, he, htAct, htCan, haEq⟩
+              exact hUpB _ _ _ _ _ z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                hreach hrevUp hstA (ih rest (by simp at hlen; omega) q' false z₁ (.step hreach hstA) (by simp) haw' hp')
+            · have hwAct := hcl.activeOut _ z.2.active e he
+              have hwf := hcl.outWf _ z.2.active e he
+              have hre : e.role = a := hcore.canon.role_inj hwf.2.1 halt hcr
+              have hwCan : canonNom c st crit e.target = objProj z₁ := by
+                simp only [objProj, hzNom, rawProj]
+                exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+              have hrevDown : CanonRevDownStep c st crit (objProj z₁) a (objProj z) :=
+                ⟨e.target, hwAct, hwCan, hre ▸ hwf.2.2.2.1⟩
+              have hnomZ₁ : hasPosNom c st (objProj z₁) := z₁.2.hasPosNom_iff.mpr ⟨rnom, hzNom⟩
+              exact hDownB _ _ _ _ _ false z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                hreach hrevDown hstA (.inl ⟨hnomZ₁,
+                  ih rest (by simp at hlen; omega) q' false z₁ (.step hreach hstA) (by simp) haw' hp'⟩)
+            · have hwAct := hcl.activeOut _ z₁.2.active e he
+              have hwf := hcl.outWf _ z₁.2.active e he
+              have hwCan : canonNom c st crit e.target = objProj z := by
+                simp only [objProj, hzNom, rawProj]
+                exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+              have hinv := c.index_inverse_sound hwf.2.1
+              have hinvRole : c.role (c.index.inverse.getD e.role e.role) = c.role a := by
+                have h2 := hinv.2
+                change c.role (c.index.inverse.getD e.role e.role) = flipRole (c.role e.role) at h2
+                rw [h2, hcr, flipRole_flip]
+              have haEq : c.index.inverse.getD e.role e.role = a :=
+                hcore.canon.role_inj hinv.1 halt hinvRole
+              have hrevUp : CanonRevUpStep c st crit (objProj z₁) a (objProj z) :=
+                ⟨e, he, hwAct, hwCan, haEq⟩
+              exact hUpB _ _ _ _ _ z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                hreach hrevUp hstA (ih rest (by simp at hlen; omega) q' false z₁ (.step hreach hstA) (by simp) haw' hp')
+          | true =>
+            obtain ⟨hnr0, hnoNomZ⟩ := hdt rfl
+            obtain ⟨_, z₁, halt, hraw, hdisj⟩ := hnr0
+            rcases hdisj with ⟨⟨rnom, hzNom⟩, _, hrevDown, hp'⟩ | ⟨hancZ₁, hnr'⟩
+            · have hnomZ₁ : hasPosNom c st (objProj z₁) := z₁.2.hasPosNom_iff.mpr ⟨rnom, hzNom⟩
+              exact hDownB _ _ _ _ _ true z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                hreach hrevDown hstA (.inl ⟨hnomZ₁,
+                  ih rest (by simp at hlen; omega) q' false z₁ (.step hreach hstA) (by simp) haw' hp'⟩)
+            · rcases hraw with ⟨rfl, ρ₀, hρ₀, hcr⟩ | ⟨g1, k1, w1, hz₁, e1, he1, hg1, _, hcr⟩ |
+                ⟨_, _, _, hzChild, _, _, _, _, _⟩ | ⟨rnom, hzNom, e, he, ⟨hnom, hcanon⟩, hcr⟩ |
+                ⟨rnom, hzNom, _, _, _, _⟩
+              · have hρEq : ρ₀ = a := hcore.canon.role_inj (hcl.loopsWf _ z.2.active ρ₀ hρ₀) halt hcr
+                subst hρEq
+                exact hRTB _ _ _ true z.2.active z.2.canonNom_eq hreach (.loop hρ₀ hstA)
+                  (ih rest (by simp at hlen; omega) q' true z (.step hreach hstA)
+                    (fun _ => ⟨hnr', hnoNomZ⟩) haw' (rawIdPath_of_noReturn hnr'))
+              · have ht := rawRel_child_target_eq hz₁ he1 hg1
+                have hwf1 := hcl.outWf _ z.2.active e1 he1
+                have hre1 : e1.role = a := hcore.canon.role_inj hwf1.2.1 halt hcr
+                subst hre1
+                have hnoNomZ₁ : ¬ hasPosNom c st (objProj z₁) := fun h => by
+                  obtain ⟨r, hr⟩ := z₁.2.hasPosNom_iff.mp h; rw [hz₁] at hr; cases hr
+                rcases split_subtree_of_noReturn hcore hz₁ hnoNomZ rest z₁ q' (.refl _) haw' hnr' with
+                  hnr1 | ⟨w₁, b, w₂, qMid, qAfter, heq, hsp1, hap1, hstb, _, ⟨e2, he2, hg2, hbEq⟩, haw2, hnr2⟩
+                · have hrevDown : CanonRevDownStep c st crit (objProj z₁) e1.role (objProj z) :=
+                    ⟨objProj z₁, z₁.2.active, z₁.2.canonNom_eq, ht ▸ hwf1.2.2.2.1⟩
+                  exact hDownB _ _ _ _ _ true z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                    hreach hrevDown hstA (.inr ⟨hnoNomZ₁,
+                      ih rest (by simp at hlen; omega) q' true z₁ (.step hreach hstA)
+                        (fun _ => ⟨hnr1, fun r hr => by rw [hz₁] at hr; cases hr⟩) haw' (rawIdPath_of_noReturn hnr1)⟩)
+                · have hrt1 : RoundTrip c st crit auto e1.target q' qMid := by
+                    rw [ht]
+                    exact subtree_roundtrip hcore w₁.length w₁ (Nat.le_refl _) z₁ q' qMid
+                      ⟨z.val, g1, k1, w1, hz₁⟩ hsp1 hap1
+                  have hexc : RoundTrip c st crit auto (objProj z) q qAfter :=
+                    .excursion he1 he2 (hg1.trans hg2.symm) (hcl.activeOut _ z.2.active e1 he1)
+                      (ht.symm ▸ hnoNomZ₁) hstA hrt1 (hbEq.symm ▸ hstb)
+                  have hreachAfter : AutoReach auto (auto.init.getD ρ 0) qAfter :=
+                    .step (hap1.reach (.step hreach hstA)) hstb
+                  have hlen2 : w₂.length ≤ n := by
+                    have : rest.length = w₁.length + (w₂.length + 1) := by rw [heq]; simp
+                    simp at hlen; omega
+                  exact hRTB _ _ _ true z.2.active z.2.canonNom_eq hreach hexc
+                    (ih w₂ hlen2 qAfter true z hreachAfter
+                      (fun _ => ⟨hnr2, hnoNomZ⟩) haw2 (rawIdPath_of_noReturn hnr2))
+              · rw [hzChild] at hancZ₁
+                exact False.elim hancZ₁.not_parent
+              · have hwAct := hcl.activeOut _ z.2.active e he
+                have hwf := hcl.outWf _ z.2.active e he
+                have hre : e.role = a := hcore.canon.role_inj hwf.2.1 halt hcr
+                have hwCan : canonNom c st crit e.target = objProj z₁ := by
+                  simp only [objProj, hzNom, rawProj]
+                  exact (canonNom_eq_nomCanon c hcl hwAct hnom).trans hcanon
+                have hrevDown : CanonRevDownStep c st crit (objProj z₁) a (objProj z) :=
+                  ⟨e.target, hwAct, hwCan, hre ▸ hwf.2.2.2.1⟩
+                have hnomZ₁ : hasPosNom c st (objProj z₁) := z₁.2.hasPosNom_iff.mpr ⟨rnom, hzNom⟩
+                exact hDownB _ _ _ _ _ true z.2.active z.2.canonNom_eq z₁.2.active z₁.2.canonNom_eq
+                  hreach hrevDown hstA (.inl ⟨hnomZ₁,
+                    ih rest (by simp at hlen; omega) q' false z₁ (.step hreach hstA) (by simp) haw' (rawIdPath_of_noReturn hnr')⟩)
+              · exact False.elim (hnoNomZ rnom hzNom)
+  exact hnotB (hind w.length w (Nat.le_refl _) (auto.init.getD ρ 0) false x (.refl _) (by simp) haw0 hpath0)
+
+private theorem anyAutoAllClosed_sound {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    (hcert : RoleAutoCert c auto) {ρ' g : Nat} (hρ' : ρ' < c.table.roles.size)
+    {x y : UnravelObj c st crit v₀ hcl}
+    (hclosed : AnyAutoAllClosed c st crit auto (objProj x) ρ' g)
+    (hrel : ClosedRel c st crit v₀ hcl (c.role ρ') x y) :
+    g ∈ st.labels.getD (objProj y) {} :=
+  hclosed.elim (fun h => autoAllClosed_sound hcore hcert hρ' h hrel)
+    (fun h => treeAutoAllClosed_sound hcore hcert hρ' h hrel)
+
+theorem anyAutoExistClosed_contradiction {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
+    {hcl : SatClosed c st crit} (hcore : CoreProblem c) {auto : RoleAuto}
+    (hcert : RoleAutoCert c auto) {ρ f : Nat} (hρ : ρ < c.table.roles.size)
+    {x y : UnravelObj c st crit v₀ hcl}
+    (hclosed : AnyAutoExistClosed c st crit auto (objProj x) ρ f)
+    (hrel : ClosedRel c st crit v₀ hcl (c.role ρ) x y)
+    (hf : f ∈ st.labels.getD (objProj y) {}) : False :=
+  hclosed.elim (fun h => autoExistClosed_contradiction hcore hcert hρ h hrel hf)
+    (fun h => treeAutoExistClosed_contradiction hcore hcert hρ h hrel hf)
+
 theorem unravel_all_closed {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀ : Nat}
     {hcl : SatClosed c st crit} (hcore : CoreProblem c)
     {x y : UnravelObj c st crit v₀ hcl} {j ρ' g : Nat}
@@ -923,11 +1690,13 @@ theorem unravel_all_closed {c : CoreTBox p} {st : State} {crit : Array Bool} {v�
         · have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
             rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
             simp only [objProj, hx, rawProj]
-          have hautoX : AutoAllClosed c st crit auto (objProj x) ρ' g := by
-            unfold AutoAllClosed at hautoW ⊢; rwa [← hcanEq]
-          exact labeledAlternative_of_mem (autoAllClosed_sound hcore hcert hρ'lt hautoX hrel)
+          have hautoX : AnyAutoAllClosed c st crit auto (objProj x) ρ' g := by
+            rcases hautoW with h1 | h2
+            · exact .inl (by unfold AutoAllClosed at h1 ⊢; rwa [← hcanEq])
+            · exact .inr (by unfold TreeAutoAllClosed at h2 ⊢; rwa [← hcanEq])
+          exact labeledAlternative_of_mem (anyAutoAllClosed_sound hcore hcert hρ'lt hautoX hrel)
         · exact False.elim (hnoW hnom)
-    · exact labeledAlternative_of_mem (autoAllClosed_sound hcore hcert hρ'lt hautoCl hrel)
+    · exact labeledAlternative_of_mem (anyAutoAllClosed_sound hcore hcert hρ'lt hautoCl hrel)
     · obtain ⟨n, hn⟩ := hrel
       rcases closedRel_decomp hnc n _ x y hn with
         ⟨r₀, hraw, hsub⟩ | ⟨ch, hch, b, hsub, hcase⟩

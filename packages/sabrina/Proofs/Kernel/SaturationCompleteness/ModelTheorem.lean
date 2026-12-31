@@ -342,9 +342,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
         (isUnsupportedAntecedent_sub c.wf hfN hfN (by omega) (.refl f) hunsupK)
         ⟨etb, hetbMem, hetbPos.trans (.someF hndGet (.refl f))⟩ y hyf).mem hetbMem (hetbPos.trans (.someF hndGet (.refl f)))
         (Nat.ne_of_gt (Nat.lt_of_lt_of_le hfk (hetbPos.le c.wf)))
-      by_cases hae : ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto (objProj x) ρ f
+      by_cases hae : ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto (objProj x) ρ f
       · obtain ⟨auto, hcert, hclA⟩ := hae
-        exact False.elim (autoExistClosed_contradiction hcore hcert hρlt hclA hclRel hfMem)
+        exact False.elim (anyAutoExistClosed_contradiction hcore hcert hρlt hclA hclRel hfMem)
       · by_cases haff : AffectedRole p (c.role ρ)
         · obtain ⟨r', z, hraw⟩ := closedRel_has_raw_step hcore hclRel
           rcases hraw with ⟨rfl, ρ₀, hρ₀, _⟩ | ⟨_, _, _, _, e, he, _, _, _⟩ |
@@ -372,9 +372,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
               rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
               simp only [objProj, hx, rawProj]
-            have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+            have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto e.target ρ f := by
               rintro ⟨auto, hcert, hclW⟩
-              exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
+              exact hae ⟨auto, hcert, hclW.imp (fun h1 => by unfold AutoExistClosed at h1 ⊢; rwa [← hcanEq]) (fun h2 => by unfold TreeAutoExistClosed at h2 ⊢; rwa [← hcanEq])⟩
             have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inl hndGet) ⟨etb, hetbMem, hetbPos⟩
               (.inr (.inr (.inr ⟨haff, .inr (.inl fun h => by rw [h] at hinn; simp at hinn), haeW⟩)))
             have hsp := nomCanon_spec c hcl hwAct hnom
@@ -423,9 +423,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
             have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
               rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
               simp only [objProj, hxNom, rawProj]
-            have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+            have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto e.target ρ f := by
               rintro ⟨auto, hcert, hclW⟩
-              exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
+              exact hae ⟨auto, hcert, hclW.imp (fun h1 => by unfold AutoExistClosed at h1 ⊢; rwa [← hcanEq]) (fun h2 => by unfold TreeAutoExistClosed at h2 ⊢; rwa [← hcanEq])⟩
             have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inl hndGet) ⟨etb, hetbMem, hetbPos⟩
               (.inr (.inr (.inl ⟨⟨e.role, objProj y, hwf.2.2.2.1, hsup, hfMem⟩, haeW⟩)))
             have hsp := nomCanon_spec c hcl hwAct hnom
@@ -456,9 +456,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
               (isUnsupportedAntecedent_sub c.wf hfN hfN (by omega) (.refl f) hunsupK)
               ⟨etb, hetbMem, hetbPos.trans (.min1F hndGet (.refl f))⟩ y hyf).mem hetbMem (hetbPos.trans (.min1F hndGet (.refl f)))
               (Nat.ne_of_gt (Nat.lt_of_lt_of_le hfk (hetbPos.le c.wf)))
-            by_cases hae : ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto (objProj x) ρ f
+            by_cases hae : ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto (objProj x) ρ f
             · obtain ⟨auto, hcert, hclA⟩ := hae
-              exact False.elim (autoExistClosed_contradiction hcore hcert hρlt hclA hclRel hfMem)
+              exact False.elim (anyAutoExistClosed_contradiction hcore hcert hρlt hclA hclRel hfMem)
             · by_cases haff : AffectedRole p (c.role ρ)
               · obtain ⟨r', z, hraw⟩ := closedRel_has_raw_step hcore hclRel
                 rcases hraw with ⟨rfl, ρ₀, hρ₀, _⟩ | ⟨_, _, _, _, e, he, _, _, _⟩ |
@@ -486,9 +486,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                   have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
                     rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
                     simp only [objProj, hx, rawProj]
-                  have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+                  have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto e.target ρ f := by
                     rintro ⟨auto, hcert, hclW⟩
-                    exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
+                    exact hae ⟨auto, hcert, hclW.imp (fun h1 => by unfold AutoExistClosed at h1 ⊢; rwa [← hcanEq]) (fun h2 => by unfold TreeAutoExistClosed at h2 ⊢; rwa [← hcanEq])⟩
                   have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inr hndGet) ⟨etb, hetbMem, hetbPos⟩
                     (.inr (.inr (.inr ⟨haff, .inr (.inl fun h => by rw [h] at hinn; simp at hinn), haeW⟩)))
                   have hsp := nomCanon_spec c hcl hwAct hnom
@@ -537,9 +537,9 @@ theorem unravel_pos_ante {c : CoreTBox p} {st : State} {crit : Array Bool} {v₀
                   have hcanEq : canonNom c st crit e.target = canonNom c st crit (objProj x) := by
                     rw [objProj_canonNom x, canonNom_eq_nomCanon c hcl hwAct hnom, hcanon]
                     simp only [objProj, hxNom, rawProj]
-                  have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto e.target ρ f := by
+                  have haeW : ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto e.target ρ f := by
                     rintro ⟨auto, hcert, hclW⟩
-                    exact hae ⟨auto, hcert, by unfold AutoExistClosed at hclW ⊢; rwa [← hcanEq]⟩
+                    exact hae ⟨auto, hcert, hclW.imp (fun h1 => by unfold AutoExistClosed at h1 ⊢; rwa [← hcanEq]) (fun h2 => by unfold TreeAutoExistClosed at h2 ⊢; rwa [← hcanEq])⟩
                   have hkW := hcl.tboxExist e.target hwAct k hkN ρ f (.inr hndGet) ⟨etb, hetbMem, hetbPos⟩
                     (.inr (.inr (.inl ⟨⟨e.role, objProj y, hwf.2.2.2.1, hsup, hfMem⟩, haeW⟩)))
                   have hsp := nomCanon_spec c hcl hwAct hnom

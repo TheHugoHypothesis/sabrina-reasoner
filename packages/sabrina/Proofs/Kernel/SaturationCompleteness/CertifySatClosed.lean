@@ -1,5 +1,6 @@
 import Sabrina.Kernel.SaturationCompleteness.CertifySatClosed
 import Proofs.Kernel.SaturationCompleteness.CertifyLabels
+import Proofs.Kernel.SaturationCompleteness.TreeChains
 
 /-! Proofs about `Sabrina.Kernel.SaturationCompleteness.CertifySatClosed`. -/
 
@@ -38,18 +39,19 @@ private theorem checkExistSat_sound {existByRole : Std.HashMap Nat (Array (Nat �
 
 private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
     {st : State} {crit : Array Bool} {posSet affSet : Std.HashSet Nat} {auto? : Option RoleAuto}
-    {nomTbl : NomCanonTable}
+    {nomTbl : NomCanonTable} {rt? : Option RTTable}
     (hpos : checkPosSetClosed c posSet = true)
     (haff : checkAffSetClosed c c.index affSet = true)
     (hauto : ∀ a, auto? = some a → RoleAutoCert c a)
     (hnomTbl : ∀ a, auto? = some a → checkNomCanonTable c st crit nomTbl = true)
+    (hrtOk : ∀ a rt, auto? = some a → rt? = some rt → checkRTTable c c.index st crit a rt = true)
     (hll : ∀ v, ActiveNode st crit v → ∀ j, j ∈ (st.labelList.getD v #[]).toList ↔ j ∈ st.labels.getD v {})
     (hactOut : ∀ v, ActiveNode st crit v → ∀ e ∈ (st.out.getD v #[]).toList, ActiveNode st crit e.target)
     (hcoo : ∀ v, ActiveNode st crit v → ∀ j ∈ st.labels.getD v {}, ∀ a,
       c.table.nodes.getD j .top = .atom (.nom a true) →
       ∃ r, st.nodeOf[j]? = some r ∧ ActiveNode st crit r ∧
         (∀ k, k ∈ st.labels.getD v {} ↔ k ∈ st.labels.getD r {}))
-    (h : certTBox c c.index st crit posSet affSet auto? nomTbl = true) :
+    (h : certTBox c c.index st crit posSet affSet auto? nomTbl rt? = true) :
     (∀ v, ActiveNode st crit v → ∀ e ∈ c.tbox.toList, e.1 ∈ st.labels.getD v {} → e.2 ∈ st.labels.getD v {}) ∧
     (∀ v, ActiveNode st crit v → ∀ k, k < c.table.nodes.size →
       ∀ l r, c.table.nodes.getD k .top = .conj l r →
@@ -67,10 +69,10 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
        ((∃ ρ u, (ρ, u) ∈ (st.inn.getD v #[]).toList ∧
            r ∈ (c.index.superRoles.getD (c.index.inverse.getD ρ ρ) #[]).toList ∧
            f ∈ st.labels.getD u {}) ∧
-         ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f) ∨
+         ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto v r f) ∨
        (AffectedRole p (c.role r) ∧
          (st.out.getD v #[] ≠ #[] ∨ st.inn.getD v #[] ≠ #[] ∨ ∃ ρ, ρ ∈ st.loops.getD v {}) ∧
-         ¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f)) →
+         ¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto v r f)) →
       Covers c (st.labels.getD v {}) k) ∧
     (∀ v, ActiveNode st crit v → ∀ k, k < c.table.nodes.size →
       ∀ r, c.table.nodes.getD k .top = .atom (.self r true) →
@@ -147,7 +149,7 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
         · rw [hnd, hck] at hok; obtain ⟨_, _, _, hrr, _, _⟩ := hok; exact Table.lt_of_getElem? hrr
     have hchainClose : affSet.contains r = true →
         (st.out.getD v #[] ≠ #[] ∨ st.inn.getD v #[] ≠ #[] ∨ ∃ ρ, ρ ∈ st.loops.getD v {}) →
-        (¬ ∃ auto, RoleAutoCert c auto ∧ AutoExistClosed c st crit auto v r f) →
+        (¬ ∃ auto, RoleAutoCert c auto ∧ AnyAutoExistClosed c st crit auto v r f) →
         k ∈ st.labels.getD v {} := by
       intro hrAff hinc hnoAuto
       have hkCh := hpm'.2
@@ -156,10 +158,19 @@ private theorem certTBox_sound (c : CoreTBox p) (hcore : CoreProblem c)
       cases hautoEq : auto? with
       | some auto =>
         rw [hautoEq] at hchainAutoOk; dsimp only at hchainAutoOk
-        exact Classical.byContradiction fun hkNot =>
-          hnoAuto ⟨auto, hauto auto hautoEq,
-            checkChainExistAuto_sound c (hauto auto hautoEq) (hnomTbl auto hautoEq) hll hcoo
-              hchainAutoOk hv hrlt hkrfMem hkNot⟩
+        cases hrtEq : rt? with
+        | some rt =>
+          rw [hrtEq] at hchainAutoOk; dsimp only at hchainAutoOk
+          exact Classical.byContradiction fun hkNot =>
+            hnoAuto ⟨auto, hauto auto hautoEq, .inr (
+              checkTreeChainExistAuto_sound c (hauto auto hautoEq) (hnomTbl auto hautoEq) hll hcoo
+                (hrtOk auto rt hautoEq hrtEq) hchainAutoOk hv hrlt hkrfMem hkNot)⟩
+        | none =>
+          rw [hrtEq] at hchainAutoOk; dsimp only at hchainAutoOk
+          exact Classical.byContradiction fun hkNot =>
+            hnoAuto ⟨auto, hauto auto hautoEq, .inl (
+              checkChainExistAuto_sound c (hauto auto hautoEq) (hnomTbl auto hautoEq) hll hcoo
+                hchainAutoOk hv hrlt hkrfMem hkNot)⟩
       | none =>
         have hcr := (hvOk v hv).2
         rw [hautoEq] at hcr; dsimp only at hcr
@@ -554,7 +565,7 @@ theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
-    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
+    certTBox_sound c hcore hpos haff hauto hnomTbl (fun _ _ _ h => by cases h) hllIff hactOut hcoo htb
   have htAnte := certTBoxAnteD_sound c hdualOpt hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
   have hkeys := certKeys_sound c hcore haff hky
@@ -570,7 +581,9 @@ theorem certifySatClosedWithVisD_sound (c : CoreTBox p) (hcore : CoreProblem c)
     noBottom := hnoBot, noComplement := hnoComp, conjClosed := hconj, disjClosed := hdisj
     someClosed := hsome
     minClosed := hmin, allClosedLoop := hallL, allClosedOut := hallO
-    allClosedInn := hallI, allChainClosed := hallCh
+    allClosedInn := hallI
+    allChainClosed := fun v hv j hj ρ' g hnd haff =>
+      (hallCh v hv j hj ρ' g hnd haff).imp id (fun h => h.imp (fun ⟨a, hc, ha⟩ => ⟨a, hc, .inl ha⟩) id)
     maxNotAffected := hmaxNA, maxBound := hmaxB, maxLoopDecided := hmaxLD
     maxOutDecided := hmaxOD, maxTightParent := hmaxTP
     selfPosClosed := hselfP, selfNegClosed := hselfN, atomValid := hatomV
@@ -611,8 +624,77 @@ theorem certifySatClosedWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
   obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
   obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
   obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
-    certTBox_sound c hcore hpos haff hauto hnomTbl hllIff hactOut hcoo htb
+    certTBox_sound c hcore hpos haff hauto hnomTbl (fun _ _ _ h => by cases h) hllIff hactOut hcoo htb
   have htAnte := certTBoxAnte_sound c hllIff hta
+  obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
+  have hkeys := certKeys_sound c hcore haff hky
+  exact {
+    labelsSize := hs1, labelListSize := hs2, outSize := hs3, innSize := hs4
+    loopsSize := hs5, clashedSize := hs6, critSize := hs7, nodeOfWf := hnoWf
+    labelInBounds := hlabB, repInLabels := hrepL, topInLabels := htopL, labelListIff := hllIff
+    outWf := houtWf, groupTargetEq := hgrpEq, activeOut := hactOut
+    loopsWf := hlWf, loopsUpClosed := hlUp, loopsInvClosed := hlInv
+    loopsReflexive := hlRef, loopsIrref := hlIrr, loopsAsym := hlAsy, loopsDisj := hlDisj
+    edgeAsym := heAsy, edgeDisj := heDisj, groupCharNoConflict := hgChr
+    nomEdgeNoChar := hnChr, nonSimpleChar := hnsChr
+    noBottom := hnoBot, noComplement := hnoComp, conjClosed := hconj, disjClosed := hdisj
+    someClosed := hsome
+    minClosed := hmin, allClosedLoop := hallL, allClosedOut := hallO
+    allClosedInn := hallI
+    allChainClosed := fun v hv j hj ρ' g hnd haff =>
+      (hallCh v hv j hj ρ' g hnd haff).imp id (fun h => h.imp (fun ⟨a, hc, ha⟩ => ⟨a, hc, .inl ha⟩) id)
+    maxNotAffected := hmaxNA, maxBound := hmaxB, maxLoopDecided := hmaxLD
+    maxOutDecided := hmaxOD, maxTightParent := hmaxTP
+    selfPosClosed := hselfP, selfNegClosed := hselfN, atomValid := hatomV
+    nomCoo := hcoo, nomCoLe := hcole, nomNegHasNode := hnegN, nomTargetCountOne := hcnt1
+    dataCSPClosed := hdCSP, dataAnteClosed := hdAnte
+    tboxAnteHandled := htAnte, tboxTold := htTold, tboxConj := htConj, tboxDisj := htDisj
+    tboxExist := htExist, tboxSelf := htSelf, tboxNomSeeded := htNom
+    aboxLabels := haLbl, aboxDiffInds := haDiff, aboxNegObj := haNegObj
+    keysClosed := hkeys
+  }
+
+/-- Soundness of `certifySatClosedTreeWith` given verified `posSet`, `affSet`, `auto`, `nomTbl`, `rt`. -/
+theorem certifySatClosedTreeWith_sound (c : CoreTBox p) (hcore : CoreProblem c)
+    {st : State} {crit : Array Bool}
+    {posSet affSet : Std.HashSet Nat} {auto : RoleAuto} {nomTbl : NomCanonTable} {rt : RTTable}
+    (hpos : checkPosSetClosed c posSet = true)
+    (haff : checkAffSetClosed c c.index affSet = true)
+    (hauto : RoleAutoCert c auto)
+    (hnomTbl : checkNomCanonTable c st crit nomTbl = true)
+    (hrtOk : checkRTTable c c.index st crit auto rt = true)
+    (h : certifySatClosedTreeWith c st crit posSet affSet auto nomTbl rt = true) :
+    SatClosed c st crit := by
+  unfold certifySatClosedTreeWith at h
+  dsimp only at h
+  rw [parAnd5_eq] at h
+  simp only [Bool.and_eq_true] at h
+  rcases h with ⟨⟨⟨⟨⟨hsn, hed⟩, ⟨hlc, hlb1⟩⟩, ⟨hvisOk, hlb2⟩⟩, ⟨hnm, hdt⟩⟩, ⟨⟨⟨htb, hta⟩, hab⟩, hky⟩⟩
+  have hdual : ∀ k, k < c.table.concepts.size → (mkDualArr c).getD k none = c.table.lookup (c.concept k).dual := by
+    intro k hk; simp [mkDualArr, Array.getD_eq_getD_getElem?, hk]
+  have hdualOpt : ∀ k, (mkDualArr c).getD k none = c.table.lookup (c.concept k).dual ∨ (mkDualArr c).getD k none = none := by
+    intro k
+    by_cases hk : k < c.table.concepts.size
+    · exact .inl (hdual k hk)
+    · exact .inr (by simp [mkDualArr, Array.getD_eq_getD_getElem?, hk])
+  obtain ⟨hs1, hs2, hs3, hs4, hs5, hs6, hs7, hnoWf, hlabB, hrepL, htopL, hllIff⟩ :=
+    certSizesAndNodes_sound c hsn
+  obtain ⟨houtWf, hgrpEq, hactOut⟩ := certEdges_sound c hed
+  obtain ⟨hlWf, hlUp, hlInv, hlRef, hlIrr, hlAsy, hlDisj, heAsy, heDisj, hgChr, hnChr, hnsChr⟩ :=
+    certLoopsAndChars_sound c hcore haff hllIff houtWf hactOut hlc
+  obtain ⟨hnoBot, hnoComp, hconj, hdisj, hsome, hmin, hallL, hallO, hallI,
+    hselfP, hselfN, hatomV⟩ :=
+    certLabelsBasicD_sound c hcore hdual haff hlabB hllIff hactOut hlb1
+  have hvisSound := certTreeChainAllVisOk_sound c hauto hnomTbl hllIff hrtOk hvisOk
+  obtain ⟨hallCh, hmaxNA, hmaxB, hmaxLD, hmaxOD, hmaxTP⟩ :=
+    certLabelsTreeChainMaxNodesD_sound c hcore hdualOpt haff hauto hnomTbl hvisSound hlabB hllIff hactOut hlb2
+  obtain ⟨hcoo, hcole, hnegN, hcnt1⟩ := certNominals_sound c hllIff hactOut hnm
+  obtain ⟨hdCSP, hdAnte⟩ := certData_sound c hpos hdt
+  obtain ⟨htTold, htConj, htDisj, htExist, htSelf, htNom⟩ :=
+    certTBox_sound c hcore hpos haff (fun _ h => Option.some.inj h ▸ hauto)
+      (fun _ _ => hnomTbl) (fun _ _ h1 h2 => Option.some.inj h1 ▸ Option.some.inj h2 ▸ hrtOk)
+      hllIff hactOut hcoo htb
+  have htAnte := certTBoxAnteD_sound c hdualOpt hllIff hta
   obtain ⟨haLbl, haDiff, haNegObj⟩ := certABox_sound c hcore haff hab
   have hkeys := certKeys_sound c hcore haff hky
   exact {
@@ -647,16 +729,23 @@ theorem certifySatClosed_sound (c : CoreTBox p) (hcore : CoreProblem c)
   unfold certifySatClosed at h
   dsimp only at h
   simp only [Bool.and_eq_true] at h
-  obtain ⟨⟨⟨hpos, haff⟩, hntbl⟩, hcoreW⟩ := h
+  obtain ⟨⟨⟨hpos, haff⟩, hntbl⟩, hrest⟩ := h
   have hauto : ∀ a, certRoleAutoOpt c c.index = some a → RoleAutoCert c a :=
     fun _ ha => certRoleAutoOpt_sound c ha
-  have hnomTbl : ∀ a, certRoleAutoOpt c c.index = some a →
-      checkNomCanonTable c st crit
-        (match certRoleAutoOpt c c.index with
-          | some _ => buildNomCanonTable c st crit
-          | none => { canonArr := #[], members := #[] }) = true := by
-    intro a ha; rw [ha] at hntbl ⊢; exact hntbl
-  exact certifySatClosedWith_sound c hcore hpos haff hauto hnomTbl hcoreW
+  cases hautoEq : certRoleAutoOpt c c.index with
+  | none =>
+    rw [hautoEq] at hntbl hrest
+    exact certifySatClosedWith_sound c hcore hpos haff (fun _ ha => by cases ha)
+      (fun _ ha => by cases ha) hrest
+  | some auto =>
+    rw [hautoEq] at hntbl hrest
+    dsimp only at hrest
+    split at hrest
+    · obtain ⟨hrtOk, htree⟩ := Bool.and_eq_true_iff.mp hrest
+      exact certifySatClosedTreeWith_sound c hcore hpos haff (hauto auto hautoEq) hntbl hrtOk htree
+    · exact certifySatClosedWith_sound c hcore hpos haff
+        (fun a ha => Option.some.inj ha ▸ hauto auto hautoEq)
+        (fun _ _ => hntbl) hrest
 
 /-- Every active node of a certified graph that passes `rootOkB` can serve as the root of the
     unravelling (the certifier also accepts predecessor witnessing, which a root cannot use). -/
