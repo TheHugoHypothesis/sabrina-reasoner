@@ -35,6 +35,7 @@ private instance : Inhabited LocalGraph :=
     `satSharedModels` (verified batch clean-root models over stacked `stSat`). -/
 structure CKPIndex where
   baseWits : Std.HashMap Nat (Array Nat) := {}
+  satModelWits : Std.HashMap Nat (Array (Nat × Nat)) := {}
   sharedWits : Std.HashMap Nat (Array (Nat × Nat)) := {}
   satSharedWits : Std.HashMap Nat (Array (Nat × Nat)) := {}
   settledByShared : Std.HashSet Nat := {}
@@ -56,7 +57,8 @@ structure CKPIndex where
 def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool)
     (sharedModels : Array LocalGraph) (sig : Std.HashSet IRI)
-    (satSharedModels : Array LocalGraph := #[]) : CKPIndex := Id.run do
+    (satSharedModels : Array LocalGraph := #[])
+    (satModels : Array (State × Array Bool) := #[]) : CKPIndex := Id.run do
   let nNodes := c.table.nodes.size
   let mut isNamedSig : Array Bool := Array.replicate nNodes false
   for k in [0:nNodes] do
@@ -65,6 +67,7 @@ def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
         isNamedSig := isNamedSig.set! k true
 
   let mut baseWits : Std.HashMap Nat (Array Nat) := {}
+  let mut satModelWits : Std.HashMap Nat (Array (Nat × Nat)) := {}
   let mut sharedWits : Std.HashMap Nat (Array (Nat × Nat)) := {}
   let mut satSharedWits : Std.HashMap Nat (Array (Nat × Nat)) := {}
   let mut poss : Std.HashMap Nat (Array Nat) := {}
@@ -98,6 +101,50 @@ def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
               let curW := baseWits.getD k #[]
               if curW.size < 16 && curP.any (fun j => !lab.contains j) then
                 baseWits := baseWits.insert k (curW.push v)
+                poss := poss.insert k (curP.filter fun j => lab.contains j)
+
+  -- Pass 0b: certified disjunction-resolved saturation models `(stM, critM)` (primary rep first, then full labels)
+  for mi in [0:satModels.size] do
+    if let some (stM, critM) := satModels[mi]? then
+      for v in [0:stM.rep.size] do
+        if critM.getD v false || stM.clashed.getD v false then continue
+        let k := stM.rep[v]!
+        if isNamedSig.getD k false && (stM.labels.getD v {}).contains k then
+          let lab := stM.labels.getD v {}
+          if !hasWit.contains k then
+            let mut namedV : Array Nat := #[]
+            for j in stM.labelList.getD v #[] do
+              if isNamedSig.getD j false then namedV := namedV.push j
+            hasWit := hasWit.insert k
+            satModelWits := satModelWits.insert k #[(mi, v)]
+            poss := poss.insert k (initPossFromNamed k namedV)
+          else
+            let curP := poss.getD k #[]
+            if !curP.isEmpty then
+              let curW := satModelWits.getD k #[]
+              if curW.size < 24 && curP.any (fun j => !lab.contains j) then
+                satModelWits := satModelWits.insert k (curW.push (mi, v))
+                poss := poss.insert k (curP.filter fun j => lab.contains j)
+  for mi in [0:satModels.size] do
+    if let some (stM, critM) := satModels[mi]? then
+      for v in [0:stM.rep.size] do
+        if critM.getD v false || stM.clashed.getD v false then continue
+        let ll := stM.labelList.getD v #[]
+        let lab := stM.labels.getD v {}
+        let mut namedV : Array Nat := #[]
+        for k in ll do
+          if isNamedSig.getD k false then namedV := namedV.push k
+        for k in namedV do
+          if !hasWit.contains k then
+            hasWit := hasWit.insert k
+            satModelWits := satModelWits.insert k #[(mi, v)]
+            poss := poss.insert k (initPossFromNamed k namedV)
+          else
+            let curP := poss.getD k #[]
+            if !curP.isEmpty then
+              let curW := satModelWits.getD k #[]
+              if curW.size < 24 && curP.any (fun j => !lab.contains j) then
+                satModelWits := satModelWits.insert k (curW.push (mi, v))
                 poss := poss.insert k (curP.filter fun j => lab.contains j)
 
   -- Detect hub-slice shared models once
@@ -210,7 +257,7 @@ def harvestCKP (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
       totalOpenPoss := totalOpenPoss + ps.size
       if ps.size > maxOpenPoss then maxOpenPoss := ps.size
 
-  return { baseWits, sharedWits, satSharedWits, settledByShared, totalOpenPoss, maxOpenPoss }
+  return { baseWits, satModelWits, sharedWits, satSharedWits, settledByShared, totalOpenPoss, maxOpenPoss }
 
 /-! ### 2. Certified Proof & Cross-Wave Model Cache (`H-CACHE` + cross-wave `C-KP`) -/
 

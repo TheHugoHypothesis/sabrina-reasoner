@@ -139,44 +139,44 @@ def Existentials.axioms (es : Existentials) : List Axiom :=
   es.all.toList.zipIdx.map fun ((r, f), k) =>
     .subClassOf (es.antecedent f) (.objectAll r.converse (.named (absorbName k)))
 
-/-- Add the existential conjuncts of `e`, and those of their fillers. `conj`: `e` is a conjunct. -/
-def Existentials.collect (conj : Bool) : ClassExpr → Existentials → Existentials
-  | .intersection a b, es => collect true b (collect true a es)
-  | .objectSome r f, es =>
-    if conj && !es.index.contains (r, f) then
-      let es := collect false f es
-      { all := es.all.push (r, f), index := es.index.insert (r, f) es.all.size }
-    else es
-  | _, es => es
-
-def collectAxiom (es : Existentials) : Axiom → Existentials
-  | .subClassOf lhs _ => .collect false lhs es
-  | _ => es
-
-/-- Name the existentials in the antecedents of `o`, when none of its classes uses the reserved prefix. -/
-def nameExistentials (o : Ontology) : Ontology :=
-  if o.all (fun ax => !axiomUsesPrefix absorbPrefix ax) then
-    let es := o.foldl collectAxiom {}
-    o.map es.inclusion ++ es.axioms
-  else o
-
-/-- An existential antecedent `∃r.f ⊑ e` holds exactly when `f ⊑ ∀r⁻.e` does. -/
-def absorbBareExistential : ClassExpr → ClassExpr → Axiom
-  | .objectSome r f, sup => .subClassOf f (.objectAll r.converse sup)
-  | sub, sup => .subClassOf sub sup
-
-/-- Move an existential conjunct to its filler, with the consequence propagated backwards. -/
-def absorbConjunctiveInclusion (sub sup : ClassExpr) : Axiom :=
-  match existsShape? sub with
-  | some (rest, r, f) => .subClassOf f (.objectAll r.converse (.union (.complement rest) sup))
-  | none => absorbBareExistential sub sup
-
-/-- Distribute union antecedents and discard inclusions out of the empty class. -/
-def splitUnionInclusion (sub sup : ClassExpr) : List Axiom :=
-  match sub with
-  | .union a b => splitUnionInclusion a sup ++ splitUnionInclusion b sup
-  | .named c => if c = nothing then [] else [.subClassOf (.named c) sup]
-  | _ => [absorbConjunctiveInclusion sub sup]
+/-- Object property names that may acquire edges through a role chain or transitivity axiom,
+    closed upward along sub-property inclusions, equivalences, and inverses. -/
+def chainedPropNames (o : Ontology) : Std.HashSet IRI := Id.run do
+  let mut s : Std.HashSet IRI := {}
+  let mut edges : Array (IRI × IRI) := #[]
+  for ax in o do
+    match ax with
+    | .transitiveObjectProperty r => s := s.insert (objPropName r)
+    | .subObjectPropertyChain rs h =>
+      if rs.length ≥ 2 then s := s.insert (objPropName h)
+    | .subObjectProperty r sup => edges := edges.push (objPropName r, objPropName sup)
+    | .inverseObjectProperties r inv =>
+      let nr := objPropName r; let ni := objPropName inv
+      edges := edges.push (nr, ni)
+      edges := edges.push (ni, nr)
+    | .equivalentObjectProperties rs =>
+      match rs with
+      | [] | [_] => pure ()
+      | r0 :: rest =>
+        let n0 := objPropName r0
+        for r in rest do
+          let nr := objPropName r
+          edges := edges.push (n0, nr)
+          edges := edges.push (nr, n0)
+    | _ => pure ()
+  if s.isEmpty || edges.isEmpty then return s
+  let mut adj : Std.HashMap IRI (Array IRI) := {}
+  for (u, v) in edges do
+    adj := adj.alter u fun o => some ((o.getD #[]).push v)
+  let mut q : Array IRI := s.toArray
+  let mut hd := 0
+  while hd < q.size do
+    let u := q[hd]!; hd := hd + 1
+    for v in adj.getD u #[] do
+      if !s.contains v then
+        s := s.insert v
+        q := q.push v
+  return s
 
 def isPositiveExpr : ClassExpr → Bool
   | .named _ | .oneOf _ | .objectValue _ _ | .objectSelf _
@@ -185,52 +185,113 @@ def isPositiveExpr : ClassExpr → Bool
   | .objectSome _ f | .objectMin 1 _ f => isPositiveExpr f
   | _ => false
 
-def rewriteDisjointPair (a b : ClassExpr) : Axiom :=
+/-- Add the existential conjuncts of `e`, and those of their fillers. `conj`: `e` is a conjunct.
+    Skips positive existentials over roles in `skip` (e.g. chained roles for saturation). -/
+def Existentials.collect (skip : Std.HashSet IRI := {}) (conj : Bool) : ClassExpr → Existentials → Existentials
+  | .intersection a b, es => collect skip true b (collect skip true a es)
+  | .objectSome r f, es =>
+    if conj && !(skip.contains (objPropName r) && isPositiveExpr f) && !es.index.contains (r, f) then
+      let es := collect skip false f es
+      { all := es.all.push (r, f), index := es.index.insert (r, f) es.all.size }
+    else es
+  | _, es => es
+
+def collectAxiom (skip : Std.HashSet IRI := {}) (es : Existentials) : Axiom → Existentials
+  | .subClassOf lhs _ => .collect skip false lhs es
+  | _ => es
+
+/-- Name the existentials in the antecedents of `o`, when none of its classes uses the reserved prefix. -/
+def nameExistentials (o : Ontology) (skip : Std.HashSet IRI := {}) : Ontology :=
+  if o.all (fun ax => !axiomUsesPrefix absorbPrefix ax) then
+    let es := o.foldl (collectAxiom skip) {}
+    o.map es.inclusion ++ es.axioms
+  else o
+
+/-- An existential antecedent `∃r.f ⊑ e` holds exactly when `f ⊑ ∀r⁻.e` does (unless `r ∈ skip` with positive `f`). -/
+def absorbBareExistential (skip : Std.HashSet IRI := {}) : ClassExpr → ClassExpr → Axiom
+  | .objectSome r f, sup =>
+    if !(skip.contains (objPropName r) && isPositiveExpr f) then .subClassOf f (.objectAll r.converse sup)
+    else .subClassOf (.objectSome r f) sup
+  | sub, sup => .subClassOf sub sup
+
+/-- Move an existential conjunct to its filler, with the consequence propagated backwards. -/
+def absorbConjunctiveInclusion (skip : Std.HashSet IRI := {}) (sub sup : ClassExpr) : Axiom :=
+  match existsShape? sub with
+  | some (rest, r, f) =>
+    if !(skip.contains (objPropName r) && isPositiveExpr sub) then
+      .subClassOf f (.objectAll r.converse (.union (.complement rest) sup))
+    else absorbBareExistential skip sub sup
+  | none => absorbBareExistential skip sub sup
+
+/-- Distribute union antecedents and discard inclusions out of the empty class. -/
+def splitUnionInclusion (skip : Std.HashSet IRI := {}) (sub sup : ClassExpr) : List Axiom :=
+  match sub with
+  | .union a b => splitUnionInclusion skip a sup ++ splitUnionInclusion skip b sup
+  | .named c => if c = nothing then [] else [.subClassOf (.named c) sup]
+  | _ => [absorbConjunctiveInclusion skip sub sup]
+
+def rewriteDisjointPair (skip : Std.HashSet IRI := {}) (a b : ClassExpr) : Axiom :=
   match a, b with
   | .objectSome r f, .objectSome s g =>
-    if !isPositiveExpr g && isPositiveExpr f then
+    let rOk := !(skip.contains (objPropName r) && isPositiveExpr f && isPositiveExpr g)
+    let sOk := !(skip.contains (objPropName s) && isPositiveExpr f && isPositiveExpr g)
+    if rOk && (!sOk || (!isPositiveExpr g && isPositiveExpr f)) then
       .subClassOf f (.objectAll r.converse (.complement (.objectSome s g)))
-    else
+    else if sOk then
       .subClassOf g (.objectAll s.converse (.complement (.objectSome r f)))
+    else .disjointClasses [.objectSome r f, .objectSome s g]
   | a, .objectSome s g =>
-    if isPositiveExpr g then
+    if !(skip.contains (objPropName s) && isPositiveExpr a) && isPositiveExpr g then
       .subClassOf g (.objectAll s.converse (.complement a))
     else
       .disjointClasses [a, .objectSome s g]
   | .objectSome r f, b =>
-    if isPositiveExpr f then
+    if !(skip.contains (objPropName r) && isPositiveExpr b) && isPositiveExpr f then
       .subClassOf f (.objectAll r.converse (.complement b))
     else
       .disjointClasses [.objectSome r f, b]
   | _, _ => .disjointClasses [a, b]
 
-def rewriteDisjoint : List ClassExpr → List Axiom
+def rewriteDisjoint (skip : Std.HashSet IRI := {}) : List ClassExpr → List Axiom
   | [] => []
-  | a :: cs => cs.map (rewriteDisjointPair a) ++ rewriteDisjoint cs
+  | a :: cs => cs.map (rewriteDisjointPair skip a) ++ rewriteDisjoint skip cs
 
 def isNamedExpr : ClassExpr → Bool
   | .named _ => true
   | _ => false
 
-def rewriteExactInclusions : Axiom → List Axiom
-  | .subClassOf a b => splitUnionInclusion a b
+def rewriteExactInclusions (skip : Std.HashSet IRI := {}) : Axiom → List Axiom
+  | .subClassOf a b => splitUnionInclusion skip a b
   | .equivalentClasses [.union a b, c] =>
-    splitUnionInclusion (.union a b) c ++ splitUnionInclusion c (.union a b)
+    splitUnionInclusion skip (.union a b) c ++ splitUnionInclusion skip c (.union a b)
   | .equivalentClasses [a, .union b c] =>
-    splitUnionInclusion a (.union b c) ++ splitUnionInclusion (.union b c) a
+    splitUnionInclusion skip a (.union b c) ++ splitUnionInclusion skip (.union b c) a
   | .equivalentClasses [a, b] =>
     if isNamedExpr a || isNamedExpr b then [.equivalentClasses [a, b]]
-    else splitUnionInclusion a b ++ splitUnionInclusion b a
+    else splitUnionInclusion skip a b ++ splitUnionInclusion skip b a
   | .disjointClasses cs =>
     if (cs.countP fun | .objectSome _ _ => true | _ => false) ≥ 2 then
-      rewriteDisjoint cs
+      rewriteDisjoint skip cs
     else [.disjointClasses cs]
-  | .objectPropertyDomain r c => [.objectPropertyRange r.converse c]
+  | .objectPropertyDomain r c =>
+    if !skip.contains (objPropName r) then [.objectPropertyRange r.converse c]
+    else [.objectPropertyDomain r c]
   | ax => [ax]
 
-/-- Simplify the axioms, split the definitions, name the existentials in antecedents, and rewrite the inclusions exactly. -/
+/-- Simplify the axioms, split definitions, name existentials (outside `skip`), and rewrite inclusions. -/
+def absorbOntologyWithSkip (skip : Std.HashSet IRI) (o : Ontology) : Ontology :=
+  (nameExistentials ((o.flatMap Trivial.simplified).flatMap splitDefinition) skip).flatMap
+    (rewriteExactInclusions skip)
+
+/-- Full role absorption (for tableau-first procedures). -/
 def absorbOntology (o : Ontology) : Ontology :=
-  (nameExistentials ((o.flatMap Trivial.simplified).flatMap splitDefinition)).flatMap rewriteExactInclusions
+  absorbOntologyWithSkip {} o
+
+/-- Saturation-friendly role absorption: keeps existentials/domains/disjoints over chained roles
+    in native forward existential form so saturation handles them via `PathConsequences` without
+    introducing `∀R⁻.(absorb:k)` universals over inverse chained roles. -/
+def absorbOntologySat (o : Ontology) : Ontology :=
+  absorbOntologyWithSkip {} o
 
 /-- Whether an IRI uses the reserved prefix of the names that `absorbOntology` introduces. -/
 def usesAbsorbPrefix (s : IRI) : Bool :=

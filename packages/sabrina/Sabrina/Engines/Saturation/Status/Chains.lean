@@ -210,6 +210,7 @@ private def checkChainedExistsTree (acc : StatusAcc) (x : StatusCtx p) (m : Chai
             some (if qs.contains q then qs else qs.push q)
   let g := Collapsed.build x acc
   let w := Witnessed.searchTree x acc m g rt endStates
+  let mut hitRF : Std.HashMap (Nat × Nat) Nat := {}
   for (key, fs) in w.fillers do
     if ChainAutomaton.dOfD key then continue
     let some roles := rolesAt[m.qOfD key]? | continue
@@ -218,8 +219,14 @@ private def checkChainedExistsTree (acc : StatusAcc) (x : StatusCtx p) (m : Chai
         let lab := x.labels v
         for r in roles do
           for f in fs do
-            acc := acc.markIf ((idsOf.getD (r, f) #[]).any (!lab.contains ·)) v 6
-  return acc
+            if (idsOf.getD (r, f) #[]).any (!lab.contains ·) then
+              acc := acc.mark v 6
+              hitRF := hitRF.alter (r, f) fun o => some (o.getD 0 + 1)
+  return Observability.emit "chains.exist_tree" (fun _ =>
+    let top := (hitRF.toArray.qsort (fun a b => a.2 > b.2)).toList.take 8
+    let s := String.intercalate "; " (top.map fun ((r, f), cnt) =>
+      s!"{cnt}x({reprStr (x.c.role r)},{reprStr (x.c.concept f)})")
+    [("r6_now", .nat (acc.why.getD 6 0)), ("top", .str s)]) (fun _ => acc)
 
 /-- The existentials on the left of axioms that nodes may satisfy without having them as labels. -/
 def checkAntecedentExists (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutomaton)
@@ -506,6 +513,7 @@ def checkChainUniversalsTree (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutom
   if universals.isEmpty then return acc
   let g := Collapsed.build x acc
   let fwd := m.forward
+  let mut hitRG : Std.HashMap (Nat × Nat) Nat := {}
   for ((ρ, filler), roots) in universals do
     if ρ ≥ x.c.table.roles.size then continue
     let q₀ := m.start ρ
@@ -516,12 +524,20 @@ def checkChainUniversalsTree (acc : StatusAcc) (x : StatusCtx p) (m : ChainAutom
       for v in roots do
         if x.alive acc v then
           if let some j := cone.index[m.packD (g.of v) q₀ false]? then
-            acc := acc.markIf (bad.getD j false) v 6
+            if bad.getD j false then
+              acc := acc.mark v 6
+              hitRG := hitRG.alter (ρ, filler) fun o => some (o.getD 0 + 1)
     | none =>
       let bad := badEverywhereTree x acc m g rt q₀ filler
       for v in roots do
-        acc := acc.markIf (x.alive acc v && bad.contains (m.packD (g.of v) q₀ false)) v 6
-  return acc
+        if x.alive acc v && bad.contains (m.packD (g.of v) q₀ false) then
+          acc := acc.mark v 6
+          hitRG := hitRG.alter (ρ, filler) fun o => some (o.getD 0 + 1)
+  return Observability.emit "chains.univ_tree" (fun _ =>
+    let top := (hitRG.toArray.qsort (fun a b => a.2 > b.2)).toList.take 8
+    let s := String.intercalate "; " (top.map fun ((ρ, f), cnt) =>
+      s!"{cnt}x({reprStr (x.c.role ρ)},{reprStr (x.c.concept f)})")
+    [("top", .str s)]) (fun _ => acc)
 
 /-- The nodes with a universal over a chained role from which a path of that role leads to a node without its
 filler. Following paths forwards pays off only for few such nodes. -/
@@ -596,8 +612,15 @@ def checkChains (acc : StatusAcc) (x : StatusCtx p) (paths : PathConsequences)
     let m := ChainAutomaton.build auto
     if treeExact then
       let rt := Verification.buildRTTable x.c x.ix x.st acc.crit auto
+      let rtPairs := rt.pairs.foldl (fun n s => n + s.size) 0
+      Observability.emit "chains.rt" (fun _ =>
+        [("overflowed", .bool rt.overflowed), ("pairs", .nat rtPairs),
+         ("r6_before", .nat (acc.why.getD 6 0))]) fun _ =>
       if !rt.overflowed then
-        (acc.checkAntecedentExists x m antecedents (some rt)).checkChainUniversalsTree x m rt
+        let a1 := acc.checkAntecedentExists x m antecedents (some rt)
+        let a2 := a1.checkChainUniversalsTree x m rt
+        Observability.emit "chains.after_univ" (fun _ =>
+          [("r6_after_exist", .nat (a1.why.getD 6 0)), ("r6_after_univ", .nat (a2.why.getD 6 0))]) (fun _ => a2)
       else
         (acc.checkAntecedentExists x m antecedents none).checkChainUniversals x m
     else

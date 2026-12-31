@@ -214,10 +214,10 @@ theorem satisfiable_congr_mem {D : DatatypeMap} {o o' : Ontology} (h : ∀ a, a 
   · rintro ⟨i, assign, hs⟩; exact ⟨i, assign, fun a ha => hs a ((h a).mp ha)⟩
 
 /-- The fillers of the collected existentials do not use the prefix when `e` does not. -/
-theorem collect_free {pre : String} {e : ClassExpr} :
+theorem collect_free {pre : String} {skip : Std.HashSet IRI} {e : ClassExpr} :
     ∀ {conj : Bool} {es : Existentials}, exprUsesPrefix pre e = false →
       (∀ p ∈ es.all, exprUsesPrefix pre p.2 = false) →
-      ∀ p ∈ (Existentials.collect conj e es).all, exprUsesPrefix pre p.2 = false := by
+      ∀ p ∈ (Existentials.collect skip conj e es).all, exprUsesPrefix pre p.2 = false := by
   induction e with
   | intersection a b iha ihb =>
     intro conj es he hes
@@ -234,9 +234,10 @@ theorem collect_free {pre : String} {e : ClassExpr} :
     · exact hes
   | _ => intro conj es _ hes; exact hes
 
-theorem collectAll_free {pre : String} (o : Ontology) (ho : ∀ ax ∈ o, axiomUsesPrefix pre ax = false) :
+theorem collectAll_free {pre : String} (skip : Std.HashSet IRI) (o : Ontology)
+    (ho : ∀ ax ∈ o, axiomUsesPrefix pre ax = false) :
     ∀ es : Existentials, (∀ p ∈ es.all, exprUsesPrefix pre p.2 = false) →
-      ∀ p ∈ (o.foldl collectAxiom es).all, exprUsesPrefix pre p.2 = false := by
+      ∀ p ∈ (o.foldl (collectAxiom skip) es).all, exprUsesPrefix pre p.2 = false := by
   induction o with
   | nil => exact fun _ hes => hes
   | cons ax rest ih =>
@@ -368,16 +369,16 @@ theorem exists_namesHold {D : DatatypeMap} {es : Existentials} {o : Ontology}
 
 /-- Naming the existentials preserves satisfiability under added axioms without the prefix. -/
 theorem nameExistentials_append_sat_iff {D : DatatypeMap} (o q : Ontology)
-    (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
-    Satisfiable D (nameExistentials o ++ q) ↔ Satisfiable D (o ++ q) := by
+    (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) (skip : Std.HashSet IRI := {}) :
+    Satisfiable D (nameExistentials o skip ++ q) ↔ Satisfiable D (o ++ q) := by
   unfold nameExistentials
   split
   case isFalse => exact Iff.rfl
   rename_i hall
   have ho : ∀ ax ∈ o, axiomUsesPrefix absorbPrefix ax = false := fun ax hax => by
     simpa using List.all_eq_true.mp hall ax hax
-  have hes := collectAll_free o ho {} (by simp)
-  generalize o.foldl collectAxiom {} = es at hes
+  have hes := collectAll_free skip o ho {} (by simp)
+  generalize o.foldl (collectAxiom skip) {} = es at hes
   constructor
   · rintro ⟨i, assign, hs⟩
     refine ⟨i, assign, fun ax hax => ?_⟩
@@ -406,31 +407,36 @@ theorem nameExistentials_append_sat_iff {D : DatatypeMap} (o q : Ontology)
     · exact hj ax (List.mem_append_right _ hax)
 
 private theorem absorbBareExistential_holds {D : DatatypeMap} (i : Interpretation D)
-    (sub sup : ClassExpr) :
-    axiomHolds i (absorbBareExistential sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
+    (skip : Std.HashSet IRI) (sub sup : ClassExpr) :
+    axiomHolds i (absorbBareExistential skip sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
   cases sub <;> try rfl
   rename_i r f
-  simp only [absorbBareExistential, axiomHolds, classHolds]
-  exact ⟨fun h x ⟨y, hxy, hy⟩ => h y hy x ((objectHolds_converse i r y x).mpr hxy),
-    fun h y hy x hyx => h x ⟨y, (objectHolds_converse i r y x).mp hyx, hy⟩⟩
+  simp only [absorbBareExistential]
+  split
+  · simp only [axiomHolds, classHolds]
+    exact ⟨fun h x ⟨y, hxy, hy⟩ => h y hy x ((objectHolds_converse i r y x).mpr hxy),
+      fun h y hy x hyx => h x ⟨y, (objectHolds_converse i r y x).mp hyx, hy⟩⟩
+  · rfl
 
 private theorem absorbConjunctiveInclusion_holds {D : DatatypeMap} (i : Interpretation D)
-    (sub sup : ClassExpr) :
-    axiomHolds i (absorbConjunctiveInclusion sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
+    (skip : Std.HashSet IRI) (sub sup : ClassExpr) :
+    axiomHolds i (absorbConjunctiveInclusion skip sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
   unfold absorbConjunctiveInclusion
   split
   · rename_i rest r f hshape
-    constructor
-    · intro h x hx
-      obtain ⟨hrest, y, hxy, hfy⟩ := (existsShape_spec hshape i x).mp hx
-      exact (h y hfy x ((objectHolds_converse i r y x).mpr hxy)).resolve_left
-        (fun hn => hn hrest)
-    · intro h y hy x hyx
-      by_cases hrest : classHolds i x rest
-      · exact .inr (h x ((existsShape_spec hshape i x).mpr
-          ⟨hrest, y, (objectHolds_converse i r y x).mp hyx, hy⟩))
-      · exact .inl hrest
-  · exact absorbBareExistential_holds i sub sup
+    split
+    · constructor
+      · intro h x hx
+        obtain ⟨hrest, y, hxy, hfy⟩ := (existsShape_spec hshape i x).mp hx
+        exact (h y hfy x ((objectHolds_converse i r y x).mpr hxy)).resolve_left
+          (fun hn => hn hrest)
+      · intro h y hy x hyx
+        by_cases hrest : classHolds i x rest
+        · exact .inr (h x ((existsShape_spec hshape i x).mpr
+            ⟨hrest, y, (objectHolds_converse i r y x).mp hyx, hy⟩))
+        · exact .inl hrest
+    · exact absorbBareExistential_holds i skip sub sup
+  · exact absorbBareExistential_holds i skip sub sup
 
 /-- Disjointness with an existential is a backward universal restriction. -/
 private theorem existentialDisjoint_holds {D : DatatypeMap} (i : Interpretation D)
@@ -452,10 +458,10 @@ private theorem satisfies_singleton_iff {D : DatatypeMap} (i : Interpretation D)
   simp [satisfies]
 
 private theorem splitUnionInclusion_holds {D : DatatypeMap} (i : Interpretation D)
-    (sub sup : ClassExpr) :
-    satisfies i (splitUnionInclusion sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
+    (skip : Std.HashSet IRI) (sub sup : ClassExpr) :
+    satisfies i (splitUnionInclusion skip sub sup) ↔ axiomHolds i (.subClassOf sub sup) := by
   induction sub <;>
-    try exact (satisfies_singleton_iff _ _).trans (absorbConjunctiveInclusion_holds _ _ _)
+    try exact (satisfies_singleton_iff _ _).trans (absorbConjunctiveInclusion_holds _ _ _ _)
   case named c =>
     by_cases h : c = nothing
     · subst c
@@ -500,8 +506,8 @@ private theorem existentialDisjoint_holds_sym {D : DatatypeMap} (i : Interpretat
     fun h y hf x hyx hb => h x y ((objectHolds_converse i r y x).mp hyx) hf hb⟩
 
 private theorem rewriteDisjointPair_holds {D : DatatypeMap} (i : Interpretation D)
-    (a b : ClassExpr) :
-    axiomHolds i (rewriteDisjointPair a b) ↔ ∀ x, ¬ (classHolds i x a ∧ classHolds i x b) := by
+    (skip : Std.HashSet IRI) (a b : ClassExpr) :
+    axiomHolds i (rewriteDisjointPair skip a b) ↔ ∀ x, ¬ (classHolds i x a ∧ classHolds i x b) := by
   have equivalent :
       axiomHolds i (.disjointClasses [a, b]) ↔ ∀ x, ¬ (classHolds i x a ∧ classHolds i x b) := by
     rw [axiomHolds, List.pairwise_cons]
@@ -509,9 +515,12 @@ private theorem rewriteDisjointPair_holds {D : DatatypeMap} (i : Interpretation 
   apply Iff.trans _ equivalent
   unfold rewriteDisjointPair
   split
-  · split
+  · dsimp only
+    split
     · exact existentialDisjoint_holds_sym _ _ _ _
-    · exact existentialDisjoint_holds _ _ _ _
+    · split
+      · exact existentialDisjoint_holds _ _ _ _
+      · rfl
   · split
     · exact existentialDisjoint_holds _ _ _ _
     · rfl
@@ -520,8 +529,9 @@ private theorem rewriteDisjointPair_holds {D : DatatypeMap} (i : Interpretation 
     · rfl
   · rfl
 
-private theorem rewriteDisjoint_holds {D : DatatypeMap} (i : Interpretation D) (cs : List ClassExpr) :
-    satisfies i (rewriteDisjoint cs) ↔ axiomHolds i (.disjointClasses cs) := by
+private theorem rewriteDisjoint_holds {D : DatatypeMap} (i : Interpretation D)
+    (skip : Std.HashSet IRI) (cs : List ClassExpr) :
+    satisfies i (rewriteDisjoint skip cs) ↔ axiomHolds i (.disjointClasses cs) := by
   induction cs with
   | nil => simp [rewriteDisjoint, satisfies, axiomHolds]
   | cons a cs ih =>
@@ -529,25 +539,28 @@ private theorem rewriteDisjoint_holds {D : DatatypeMap} (i : Interpretation D) (
     refine and_congr ?_ Iff.rfl
     constructor
     · intro h b hb
-      exact (rewriteDisjointPair_holds i a b).mp (h _ (List.mem_map.mpr ⟨b, hb, rfl⟩))
+      exact (rewriteDisjointPair_holds i skip a b).mp (h _ (List.mem_map.mpr ⟨b, hb, rfl⟩))
     · intro h ax ha
       obtain ⟨b, hb, rfl⟩ := List.mem_map.mp ha
-      exact (rewriteDisjointPair_holds i a b).mpr (h b hb)
+      exact (rewriteDisjointPair_holds i skip a b).mpr (h b hb)
 
-private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretation D) (ax : Axiom) :
-    satisfies i (rewriteExactInclusions ax) ↔ axiomHolds i ax := by
+private theorem rewriteExactInclusions_holds {D : DatatypeMap} (i : Interpretation D)
+    (skip : Std.HashSet IRI) (ax : Axiom) :
+    satisfies i (rewriteExactInclusions skip ax) ↔ axiomHolds i ax := by
   unfold rewriteExactInclusions
   split
-  · exact splitUnionInclusion_holds _ _ _
+  · exact splitUnionInclusion_holds _ _ _ _
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · split
     · exact satisfies_singleton_iff _ _
     · rw [satisfies_append_iff, splitUnionInclusion_holds, splitUnionInclusion_holds, equivalentPair_holds]
   · split
-    · exact rewriteDisjoint_holds _ _
+    · exact rewriteDisjoint_holds _ _ _
     · exact satisfies_singleton_iff _ _
-  · exact (satisfies_singleton_iff _ _).trans (converseRange_holds _ _ _)
+  · split
+    · exact (satisfies_singleton_iff _ _).trans (converseRange_holds _ _ _)
+    · exact satisfies_singleton_iff _ _
   · exact satisfies_singleton_iff _ _
 
 private theorem splitDefinition_holds {D : DatatypeMap} (i : Interpretation D) (ax : Axiom) :
@@ -576,20 +589,35 @@ private theorem flatMap_append_sat_iff {D : DatatypeMap} {g : Axiom → List Axi
   obtain ⟨a, ha, hab⟩ := List.mem_flatMap.mp hb
   exact (hg _ a).mpr (h _ ha) _ hab
 
+/-- Absorption (skipping `skip` roles) preserves satisfiability under added prefix-free axioms. -/
+theorem absorbOntologyWithSkip_append_sat_iff {D : DatatypeMap} (skip : Std.HashSet IRI)
+    (o q : Ontology) (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
+    Satisfiable D (absorbOntologyWithSkip skip o ++ q) ↔ Satisfiable D (o ++ q) :=
+  (flatMap_append_sat_iff (fun i ax => rewriteExactInclusions_holds i skip ax) _ q).trans <|
+    (nameExistentials_append_sat_iff _ q hq skip).trans <|
+    (flatMap_append_sat_iff splitDefinition_holds _ q).trans <|
+    flatMap_append_sat_iff Trivial.simplified_holds o q
+
 /-- Absorption preserves satisfiability under added axioms that do not use the reserved
     prefix, such as the witness axiom of a subsumption query. -/
 theorem absorbOntology_append_sat_iff {D : DatatypeMap} (o q : Ontology)
     (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
     Satisfiable D (absorbOntology o ++ q) ↔ Satisfiable D (o ++ q) :=
-  (flatMap_append_sat_iff rewriteExactInclusions_holds _ q).trans <|
-    (nameExistentials_append_sat_iff _ q hq).trans <|
-    (flatMap_append_sat_iff splitDefinition_holds _ q).trans <|
-    flatMap_append_sat_iff Trivial.simplified_holds o q
+  absorbOntologyWithSkip_append_sat_iff {} o q hq
+
+theorem absorbOntologySat_append_sat_iff {D : DatatypeMap} (o q : Ontology)
+    (hq : ∀ ax ∈ q, axiomUsesPrefix absorbPrefix ax = false) :
+    Satisfiable D (absorbOntologySat o ++ q) ↔ Satisfiable D (o ++ q) :=
+  absorbOntologyWithSkip_append_sat_iff {} o q hq
 
 /-- Absorption preserves satisfiability. -/
 theorem absorbOntology_sat_iff {D : DatatypeMap} (o : Ontology) :
     Satisfiable D (absorbOntology o) ↔ Satisfiable D o := by
   simpa using absorbOntology_append_sat_iff (D := D) o [] (by simp)
+
+theorem absorbOntologySat_sat_iff {D : DatatypeMap} (o : Ontology) :
+    Satisfiable D (absorbOntologySat o) ↔ Satisfiable D o := by
+  simpa using absorbOntologySat_append_sat_iff (D := D) o [] (by simp)
 
 section
 open Sabrina.OWL2.SROIQD.Termination.ExactQuery
@@ -676,6 +704,46 @@ theorem absorbOntology_entails_unsat_iff {o : Ontology} {a : IRI}
     simp [wAx, existsWitnessAxiom, axiomUsesPrefix, exprUsesPrefix, hpa,
       not_prefix_thing_of_head_u hhead]
   exact absorbOntology_append_sat_iff o [wAx] (hw absorbPrefix (by decide) ha)
+
+theorem absorbOntologySat_entails_subClass_iff {o : Ontology} {a b : IRI}
+    (ha : usesAbsorbPrefix a = false) (hb : usesAbsorbPrefix b = false) :
+    Entails datatypeMap (absorbOntologySat o) [.subClassOf (.named a) (.named b)] ↔
+      Entails datatypeMap o [.subClassOf (.named a) (.named b)] := by
+  have hneg : negateQueryAxiom (.subClassOf (.named a) (.named b)) =
+      some (existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))) := rfl
+  rw [entails_iff_not_sat_counter hneg, entails_iff_not_sat_counter hneg]
+  apply not_congr
+  let wAx := existsWitnessAxiom (.intersection (.named a) (.complement (.named b)))
+  have hcons : ∀ O : Ontology, Satisfiable datatypeMap (wAx :: O) ↔ Satisfiable datatypeMap (O ++ [wAx]) := fun O =>
+    satisfiable_congr_mem fun ax => by simp [or_comm]
+  rw [hcons (absorbOntologySat o), hcons o]
+  have hw : ∀ pre : String, pre.toList.head? = some 'u' →
+      a.startsWith pre = false → b.startsWith pre = false →
+      ∀ ax ∈ [wAx], axiomUsesPrefix pre ax = false := by
+    intro pre hhead hpa hpb ax hax
+    rw [List.mem_singleton.mp hax]
+    simp [wAx, existsWitnessAxiom, axiomUsesPrefix, exprUsesPrefix, hpa, hpb,
+      not_prefix_thing_of_head_u hhead]
+  exact absorbOntologySat_append_sat_iff o [wAx] (hw absorbPrefix (by decide) ha hb)
+
+theorem absorbOntologySat_entails_unsat_iff {o : Ontology} {a : IRI}
+    (ha : usesAbsorbPrefix a = false) :
+    Entails datatypeMap (absorbOntologySat o) [.subClassOf (.named a) (.named nothing)] ↔
+      Entails datatypeMap o [.subClassOf (.named a) (.named nothing)] := by
+  rw [entails_unsat_iff_not_sat_witness, entails_unsat_iff_not_sat_witness]
+  apply not_congr
+  let wAx := existsWitnessAxiom (.named a)
+  have hcons : ∀ O : Ontology, Satisfiable datatypeMap (wAx :: O) ↔ Satisfiable datatypeMap (O ++ [wAx]) := fun O =>
+    satisfiable_congr_mem fun ax => by simp [or_comm]
+  rw [hcons (absorbOntologySat o), hcons o]
+  have hw : ∀ pre : String, pre.toList.head? = some 'u' →
+      a.startsWith pre = false →
+      ∀ ax ∈ [wAx], axiomUsesPrefix pre ax = false := by
+    intro pre hhead hpa ax hax
+    rw [List.mem_singleton.mp hax]
+    simp [wAx, existsWitnessAxiom, axiomUsesPrefix, exprUsesPrefix, hpa,
+      not_prefix_thing_of_head_u hhead]
+  exact absorbOntologySat_append_sat_iff o [wAx] (hw absorbPrefix (by decide) ha)
 
 end
 

@@ -74,7 +74,7 @@ structure RTTable where
   overflowed : Bool
 
 /-- Dynamic pair cap for `buildRTTable` before falling back to collapsed chain closure. -/
-def rtPairCap : Nat := 2000000
+def rtPairCap : Nat := 16000000
 
 /-- Build the sparse `RTTable` on active nodes via a worklist over loops, group-matched
     downward-then-upward excursions, and transitive composition. -/

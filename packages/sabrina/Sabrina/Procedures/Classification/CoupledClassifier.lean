@@ -4,6 +4,7 @@ import Sabrina.Frontend.Preprocess.BinaryAbsorption
 import Sabrina.Frontend.Preprocess.NominalAbsorption
 import Sabrina.Procedures.Classification.HierarchyBuild
 import Sabrina.Procedures.Classification.KnownPossible
+import Sabrina.Engines.Saturation.Realize
 import Sabrina.Engines.Coupled.Search
 import Sabrina.Engines.Coupled.Params
 import Sabrina.Engines.Hypertableau.BaseModel
@@ -196,6 +197,7 @@ inductive CoupledClassCert where
   | critUnsat (idxA : Nat) (pf : IntRefute)
   | critSat (idxA : Nat) (satSubs : Array IRI)
       (baseRefs : Array Nat)
+      (satModelRefs : Array (Nat × Nat))
       (sharedRefs : Array (Nat × Nat))
       (satSharedRefs : Array (Nat × Nat))
       (models : Array LocalGraph)
@@ -206,36 +208,44 @@ def CoupledClassCert.allSubs : CoupledClassCert → Array IRI
   | .clashedSat => #[]
   | .nonCritSat _ subs => subs
   | .critUnsat _ _ => #[]
-  | .critSat _ satSubs _ _ _ _ extraSubs =>
+  | .critSat _ satSubs _ _ _ _ _ extraSubs =>
     extraSubs.foldl (init := satSubs) fun acc e => acc.push e.1
 
 def CoupledClassCert.isUnsat : CoupledClassCert → Bool
   | .clashedSat | .critUnsat _ _ => true
-  | .nonCritSat _ _ | .critSat _ _ _ _ _ _ _ => false
+  | .nonCritSat _ _ | .critSat _ _ _ _ _ _ _ _ => false
 
-/-- The label of the first witness of a satisfiable class, in the order base state, extended
-    shared models, shared models, own models. -/
+/-- The label of the first witness of a satisfiable class, in the order base state,
+    disjunction-resolved saturation models, extended shared models, shared models, own models. -/
 def firstWitnessLabels (stBase : State) (sharedModels satSharedModels : Array LocalGraph)
     (baseRefs : Array Nat) (sharedRefs satSharedRefs : Array (Nat × Nat))
-    (models : Array LocalGraph) : Option (Array Nat) :=
+    (models : Array LocalGraph)
+    (satModels : Array (State × Array Bool) := #[])
+    (satModelRefs : Array (Nat × Nat) := #[]) : Option (Array Nat) :=
   match baseRefs[0]? with
   | some v => some (stBase.labelList.getD v #[])
   | none =>
-    match satSharedRefs[0]? with
+    match satModelRefs[0]? with
     | some ref =>
-      match satSharedModels[ref.1]? with
-      | some g => some (g.labelList.getD ref.2 #[])
+      match satModels[ref.1]? with
+      | some m => some (m.1.labelList.getD ref.2 #[])
       | none => none
     | none =>
-      match sharedRefs[0]? with
+      match satSharedRefs[0]? with
       | some ref =>
-        match sharedModels[ref.1]? with
+        match satSharedModels[ref.1]? with
         | some g => some (g.labelList.getD ref.2 #[])
         | none => none
       | none =>
-        match models[0]? with
-        | some g0 => some (g0.labelList.getD 0 #[])
-        | none => none
+        match sharedRefs[0]? with
+        | some ref =>
+          match sharedModels[ref.1]? with
+          | some g => some (g.labelList.getD ref.2 #[])
+          | none => none
+        | none =>
+          match models[0]? with
+          | some g0 => some (g0.labelList.getD 0 #[])
+          | none => none
 
 /-- The referenced shared-model node does not have the concept in its label. -/
 def refLacks (models : Array LocalGraph) (j : Nat) (ref : Nat × Nat) : Bool :=
@@ -243,16 +253,24 @@ def refLacks (models : Array LocalGraph) (j : Nat) (ref : Nat × Nat) : Bool :=
   | some g => !(g.labels.getD ref.2 {}).contains j
   | none => false
 
+/-- The referenced certified saturation-model node does not have the concept in its label. -/
+def satModelRefLacks (satModels : Array (State × Array Bool)) (j : Nat) (ref : Nat × Nat) : Bool :=
+  match satModels[ref.1]? with
+  | some m => !(m.1.labels.getD ref.2 {}).contains j
+  | none => false
+
 /-- Check a single `CoupledClassCert` for class `a` against the certified saturation context
     `(stBase, critBase)` (for SAT models / non-critical completeness), original `res` (for
-    clashed / subsumers / UNSAT refutations), pre-verified `sharedModels` / `satSharedModels`,
-    and per-class SAT context `(stSat, critSat, ctxSat)`. -/
+    clashed / subsumers / UNSAT refutations), pre-verified `satModels` / `sharedModels` /
+    `satSharedModels`, and per-class SAT context `(stSat, critSat, ctxSat)`. -/
 def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool)
     (sharedModels : Array LocalGraph)
     (satSharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
-    (sig : Std.HashSet IRI) (a : IRI) : CoupledClassCert → Bool
+    (sig : Std.HashSet IRI) (a : IRI) (cert : CoupledClassCert)
+    (satModels : Array (State × Array Bool) := #[]) : Bool :=
+  match cert with
   | .clashedSat =>
     match classStatusAt c res a with
     | some (_, _, clashed, _) => clashed
@@ -265,12 +283,18 @@ def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
   | .critUnsat idxA pf =>
     c.table.lookup (.lit a true) == some idxA &&
     checkIntRefuteRoot c ix res.state #[idxA] pf
-  | .critSat idxA satSubs baseRefs sharedRefs satSharedRefs models extraSubs =>
+  | .critSat idxA satSubs baseRefs satModelRefs sharedRefs satSharedRefs models extraSubs =>
     c.table.lookup (.lit a true) == some idxA &&
     satSubs == subsumers c res sig idxA &&
     let baseOk := baseRefs.all fun v =>
       decide (v < stBase.rep.size) && !critBase.getD v false && !stBase.clashed.getD v false &&
       rootOkB c ix stBase critBase v && (stBase.labels.getD v {}).contains idxA
+    let satModRefsOk := satModelRefs.all fun ref =>
+      match satModels[ref.1]? with
+      | some m =>
+        decide (ref.2 < m.1.rep.size) && !m.2.getD ref.2 false && !m.1.clashed.getD ref.2 false &&
+        (m.1.labels.getD ref.2 {}).contains idxA
+      | none => false
     let refsOk := sharedRefs.all fun ref =>
       match sharedModels[ref.1]? with
       | some g => decide (ref.2 < g.rep.size) && !g.leaning.contains ref.2 && (g.labels.getD ref.2 {}).contains idxA
@@ -286,10 +310,10 @@ def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
       sig.contains e.1 &&
       c.table.lookup (.lit e.1 false) == some e.2.1 &&
       checkIntRefuteRoot c ix res.state #[idxA, e.2.1] e.2.2
-    match firstWitnessLabels stBase sharedModels satSharedModels baseRefs sharedRefs satSharedRefs models with
+    match firstWitnessLabels stBase sharedModels satSharedModels baseRefs sharedRefs satSharedRefs models satModels satModelRefs with
     | none => false
     | some ll0 =>
-      baseOk && refsOk && satRefsOk && modsOk && extraOk &&
+      baseOk && satModRefsOk && refsOk && satRefsOk && modsOk && extraOk &&
       let knownSet : Std.HashSet IRI :=
         extraSubs.foldl (init := satSubs.foldl (fun s b => s.insert b) {}) fun acc e => acc.insert e.1
       ll0.all fun j =>
@@ -298,6 +322,7 @@ def verifyClassCert (c : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
           !sig.contains b ||
           knownSet.contains b ||
           baseRefs.any (fun v => !(stBase.labels.getD v {}).contains j) ||
+          satModelRefs.any (satModelRefLacks satModels j) ||
           sharedRefs.any (refLacks sharedModels j) ||
           satSharedRefs.any (refLacks satSharedModels j) ||
           models.any (fun g => !(g.labels.getD 0 {}).contains j)
@@ -451,7 +476,8 @@ def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res : Result
     (ckp? : Option CKPIndex := none)
     (pmIdx? : Option PseudoModelIdx := none)
     (pc? : Option ProofCache := none)
-    (satSharedModels : Array LocalGraph := #[]) : Option CoupledClassCert := Id.run do
+    (satSharedModels : Array LocalGraph := #[])
+    (satModels : Array (State × Array Bool) := #[]) : Option CoupledClassCert := Id.run do
   match coupledClassStatusAtBase c sctxSat.ix res stBase critBase a with
   | some (_, _, true, _) =>
     return some .clashedSat
@@ -476,11 +502,17 @@ def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res : Result
     let baseRefs : Array Nat := match ckp? with
       | some ckp => ckp.baseWits.getD idxA #[]
       | none => baseIdx.getD idxA #[]
-    -- Phase 1b: Check `sharedModels` and `satSharedModels` in O(k) (full `C-KP` witnesses when `ckp?` is available).
+    -- Phase 1b: Check `satModels`, `sharedModels` and `satSharedModels` in O(k) (full `C-KP` witnesses when `ckp?` is available).
+    let mut satModelRefs : Array (Nat × Nat) := #[]
     let mut sharedRefs : Array (Nat × Nat) := #[]
     let mut satSharedRefs : Array (Nat × Nat) := #[]
     match ckp? with
     | some ckp =>
+      for (mi, v) in ckp.satModelWits.getD idxA #[] do
+        if let some (stM, critM) := satModels[mi]? then
+          if v < stM.rep.size && !critM.getD v false && !stM.clashed.getD v false &&
+             (stM.labels.getD v {}).contains idxA then
+            satModelRefs := satModelRefs.push (mi, v)
       for (mi, u) in ckp.sharedWits.getD idxA #[] do
         if mi < sharedModels.size && u < sharedModels[mi]!.rep.size &&
            (sharedModels[mi]!.labels.getD u {}).contains idxA then
@@ -499,46 +531,50 @@ def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res : Result
     let ll0 : Array Nat ← match baseRefs[0]? with
       | some v => pure (stBase.labelList.getD v #[])
       | none =>
-        match satSharedRefs[0]? with
-        | some (mi, u) => pure (satSharedModels[mi]!.labelList.getD u #[])
+      match satModelRefs[0]? with
+      | some (mi, v) =>
+        pure (match satModels[mi]? with | some m => m.1.labelList.getD v #[] | none => #[])
+      | none =>
+      match satSharedRefs[0]? with
+      | some (mi, u) => pure (satSharedModels[mi]!.labelList.getD u #[])
+      | none =>
+      match sharedRefs[0]? with
+      | some (mi, u) => pure (sharedModels[mi]!.labelList.getD u #[])
+      | none =>
+        -- H-CACHE: check inherited UNSAT proof before running SAT search.
+        if let some pc := pc? then
+          if let some pfCached := pc.lookupUnsat c sctxSat.ix res idxA then
+            return some (.critUnsat idxA pfCached)
+        -- Cross-wave C-KP: reuse a compact verified model from an earlier wave if available.
+        let satLabels := match res.state.nodeOf[idxA]? with
+          | some vA => (res.state.labelList.getD vA #[]).size
+          | none => 0
+        let waveG? : Option LocalGraph := match pc? with
+          | some pc => pc.findSatWitness c sctxSat idxA (satLabels + 64)
+          | none => none
+        match waveG? with
+        | some gW =>
+          models := models.push gW
+          pure (gW.labelList.getD 0 #[])
         | none =>
-          match sharedRefs[0]? with
-          | some (mi, u) => pure (sharedModels[mi]!.labelList.getD u #[])
-          | none =>
-          -- H-CACHE: check inherited UNSAT proof before running SAT search.
-          if let some pc := pc? then
-            if let some pfCached := pc.lookupUnsat c sctxSat.ix res idxA then
-              return some (.critUnsat idxA pfCached)
-          -- Cross-wave C-KP: reuse a compact verified model from an earlier wave if available.
-          let satLabels := match res.state.nodeOf[idxA]? with
-            | some vA => (res.state.labelList.getD vA #[]).size
-            | none => 0
-          let waveG? : Option LocalGraph := match pc? with
-            | some pc => pc.findSatWitness c sctxSat idxA (satLabels + 64)
-            | none => none
-          match waveG? with
-          | some gW =>
-            models := models.push gW
-            pure (gW.labelList.getD 0 #[])
-          | none =>
-            let cachedG? : Option LocalGraph := match res.state.nodeOf[idxA]? with
-              | some vA =>
-                match cache.byNode[vA]? with
-                | some gC => if gC.rep.size > 0 && (gC.labels.getD 0 {}).contains idxA then some gC else none
-                | none => none
+          let cachedG? : Option LocalGraph := match res.state.nodeOf[idxA]? with
+            | some vA =>
+              match cache.byNode[vA]? with
+              | some gC => if gC.rep.size > 0 && (gC.labels.getD 0 {}).contains idxA then some gC else none
               | none => none
-            match cachedG? with
-            | some gC =>
-              models := models.push gC
-              pure (gC.labelList.getD 0 #[])
-            | none =>
-              match decide #[idxA] with
-              | .model g =>
-                models := models.push g
-                pure (g.labelList.getD 0 #[])
-              | .refuted pf => return some (.critUnsat idxA pf)
-              | .unknown tag =>
-                return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a), ("sat_res", .str tag)]) fun _ => none
+            | none => none
+          match cachedG? with
+          | some gC =>
+            models := models.push gC
+            pure (gC.labelList.getD 0 #[])
+          | none =>
+            match decide #[idxA] with
+            | .model g =>
+              models := models.push g
+              pure (g.labelList.getD 0 #[])
+            | .refuted pf => return some (.critUnsat idxA pf)
+            | .unknown tag =>
+              return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "sat"), ("a", .str a), ("sat_res", .str tag)]) fun _ => none
     -- Harvest leftover candidates from `ll0` that are NOT already refuted by `baseRefs`/`sharedRefs`/`satSharedRefs`!
     let mut knownSet : Std.HashSet IRI := satSubs.foldl (fun s b => s.insert b) {}
     let mut remaining : Array (IRI × Nat) := #[]
@@ -548,11 +584,12 @@ def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res : Result
         if sig.contains b && !knownSet.contains b && !seenRem.contains b then
           seenRem := seenRem.insert b
           let refutedByBase := baseRefs.any fun v => !(stBase.labels.getD v {}).contains j
+          let refutedBySatMod := satModelRefs.any (satModelRefLacks satModels j)
           let refutedByShared := sharedRefs.any fun (mi, u) =>
             !(sharedModels[mi]!.labels.getD u {}).contains j
           let refutedBySatShared := satSharedRefs.any fun (mi, u) =>
             !(satSharedModels[mi]!.labels.getD u {}).contains j
-          if !refutedByBase && !refutedByShared && !refutedBySatShared then
+          if !refutedByBase && !refutedBySatMod && !refutedByShared && !refutedBySatShared then
             remaining := remaining.push (b, j)
     -- H-MERGE clean root isolation FIRST (only if batch `satSharedModels` didn't already run):
     -- a 1-node local root seeded with `idxA` alone + `vA`'s active `.satNode` outgoing edges has
@@ -619,7 +656,7 @@ def solveOneClassCoupled (c : CoreTBox p) (params : CoupledParams) (res : Result
         knownSet := knownSet.insert b
       | .unknown tag =>
         return Observability.emit "coupled.class_failed" (fun _ => [("phase", .str "pair"), ("a", .str a), ("b", .str b), ("sat_res", .str tag)]) fun _ => none
-    return some (.critSat idxA satSubs baseRefs sharedRefs satSharedRefs models extraSubs)
+    return some (.critSat idxA satSubs baseRefs satModelRefs sharedRefs satSharedRefs models extraSubs)
 
 /-- Lightweight summary of a verified `CoupledClassCert`, allowing the large `LocalGraph` /
     `IntRefute` witness objects to be freed as soon as `verifyClassCert` accepts them. -/
@@ -636,10 +673,10 @@ def coupledSolveAndVerify (core : CoreTBox p) (ix : CoreTBox.Index) (res : Resul
     (satSharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (solveFn : IRI → Option CoupledClassCert)
-    (a : IRI) : Option VerifiedClassOut :=
+    (a : IRI) (satModels : Array (State × Array Bool) := #[]) : Option VerifiedClassOut :=
   match solveFn a with
   | some cert =>
-    if verifyClassCert core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig a cert then
+    if verifyClassCert core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig a cert satModels then
       some {
         isUnsat := cert.isUnsat
         isCritSat := match cert with | .critSat .. => true | _ => false
@@ -657,10 +694,10 @@ def coupledSolveAndVerifyWithFallback (core : CoreTBox p) (ix : CoreTBox.Index) 
     (satSharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (solveSat solveBase : IRI → Option CoupledClassCert)
-    (a : IRI) : Option VerifiedClassOut :=
-  match coupledSolveAndVerify core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig solveSat a with
+    (a : IRI) (satModels : Array (State × Array Bool) := #[]) : Option VerifiedClassOut :=
+  match coupledSolveAndVerify core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig solveSat a satModels with
   | some out => some out
-  | none => coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig solveBase a
+  | none => coupledSolveAndVerify core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig solveBase a satModels
 
 /-- Certified payload extracted from a verified `CoupledClassCert` to enrich `ProofCache`
     (`H-CACHE` + cross-wave `C-KP`) between deterministic waves. -/
@@ -671,7 +708,7 @@ structure WavePayload where
 
 def extractWavePayload (c : CoreTBox p) (keepModels : Bool) : CoupledClassCert → WavePayload
   | .critUnsat idxA pf => { unsat? := some (idxA, pf) }
-  | .critSat idxA _ _ _ _ models extraSubs =>
+  | .critSat idxA _ _ _ _ _ models extraSubs =>
     let subs := extraSubs.filterMap fun (b, _, pf) =>
       (c.table.lookup (.lit b true)).map fun idxB => (idxA, idxB, pf)
     let mods := if keepModels then models.filter fun g => g.rep.size ≥ 1 && g.rep.size ≤ 64 else #[]
@@ -699,10 +736,11 @@ def coupledSolveAndVerifyWave (core : CoreTBox p) (ix : CoreTBox.Index) (res : R
     (satSharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (solveFn : IRI → Option CoupledClassCert)
-    (keepModels : Bool) (a : IRI) : Option VerifiedClassOut × WavePayload :=
+    (keepModels : Bool) (a : IRI) (satModels : Array (State × Array Bool) := #[]) :
+    Option VerifiedClassOut × WavePayload :=
   match solveFn a with
   | some cert =>
-    if verifyClassCert core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig a cert then
+    if verifyClassCert core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig a cert satModels then
       (some {
         isUnsat := cert.isUnsat
         isCritSat := match cert with | .critSat .. => true | _ => false
@@ -719,11 +757,12 @@ def coupledSolveAndVerifyWithFallbackWave (core : CoreTBox p) (ix : CoreTBox.Ind
     (satSharedModels : Array LocalGraph)
     (stSat : State) (critSat : Array Bool) (ctxSat : LocalCertCtx)
     (sig : Std.HashSet IRI) (solveSat solveBase : IRI → Option CoupledClassCert)
-    (a : IRI) : Option VerifiedClassOut × WavePayload :=
-  match coupledSolveAndVerifyWave core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig solveSat true a with
+    (a : IRI) (satModels : Array (State × Array Bool) := #[]) :
+    Option VerifiedClassOut × WavePayload :=
+  match coupledSolveAndVerifyWave core ix res stBase critBase sharedModels satSharedModels stSat critSat ctxSat sig solveSat true a satModels with
   | (some out, pay) => (some out, pay)
   | (none, _) =>
-    coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig solveBase false a
+    coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase ctxBase sig solveBase false a satModels
 
 def buildCertMap (certsList : List (IRI × Option VerifiedClassOut)) :
     Std.HashMap IRI VerifiedClassOut :=
@@ -793,10 +832,12 @@ theorem finishClasses_eq {γ : Type} (c : CoreTBox p) (stBase : State) (critBase
     certification of `ctxBase` to run, so callers may overlap it with that certification. -/
 def coupledSharedRaw (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
     (stBase : State) (critBase : Array Bool) (ctxBase : LocalCertCtx) (numWorkers : Nat)
-    (params : CoupledParams) (baseSctx? : Option CoupledSearchCtx := none) :
+    (params : CoupledParams) (baseSctx? : Option CoupledSearchCtx := none)
+    (skipShared : Bool := false) :
     CoupledSearchCtx × List (Option LocalGraph) :=
   let sctxBase := coupledSearchCtxP params core ix stBase critBase ctxBase
     (some res.state.rep.size) (some res.state.nodeOf) baseSctx?
+  if skipShared then (sctxBase, []) else
   let raw := match buildHubSliceInputs core sctxBase with
     | some (gFull, sctxSlice, sliceSeeds) =>
       let slices := mapParallel numWorkers (buildOneHubSlice core sctxSlice) sliceSeeds.toList 1
@@ -941,7 +982,7 @@ def ownBaseCert (core : CoreTBox p) (res : Result) (sig : Std.HashSet IRI)
           let some notB := core.table.lookup (.lit b false) | return none
           possible := possible.push (b, notB)
     if possible.isEmpty then
-      return some (g, .critSat idxA satSubs (nodes.map (res.state.rep.size + ·)) #[] #[] #[] extra)
+      return some (g, .critSat idxA satSubs (nodes.map (res.state.rep.size + ·)) #[] #[] #[] #[] extra)
     if nodes.size > 1 then return none
     let all := outside ++ possible.map (·.2)
     let together := whole all #[]
@@ -1109,7 +1150,8 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
     (numWorkers : Nat) (params : CoupledParams) (namedClasses : List IRI) (sig : Std.HashSet IRI)
     (sharedWithCtx : CoupledSearchCtx × List (Option LocalGraph))
     (ctxOrig? : Option LocalCertCtx := none)
-    (sctxUnsat : CoupledSearchCtx) :
+    (sctxUnsat : CoupledSearchCtx)
+    (satModels : Array (State × Array Bool) := #[]) :
     Option SatSeedResult :=
   let sctxBase := sharedWithCtx.1
   let sharedRaw := sharedWithCtx.2
@@ -1118,30 +1160,31 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
   let baseIdx := buildBaseModelIndex core ix res stBase critBase
   let sharedIdx := buildSharedModelIndex core sharedModels
   let ckp := Observability.timed "coupled.per_class.ckp"
-    (fun _ => harvestCKP core ix res stBase critBase sharedModels sig)
-    (fun k => [("settled", .nat k.settledByShared.size), ("shared_wits", .nat k.sharedWits.size),
+    (fun _ => harvestCKP core ix res stBase critBase sharedModels sig #[] satModels)
+    (fun k => [("settled", .nat k.settledByShared.size), ("sat_mod_wits", .nat k.satModelWits.size),
+               ("shared_wits", .nat k.sharedWits.size),
                ("open_poss", .nat k.totalOpenPoss), ("max_poss", .nat k.maxOpenPoss)])
   let isFast := isSettledClass core ix res stBase critBase ckp
   let waves := partitionCKPWaves core res namedClasses isFast
   let hyp? := some (Hypertableau.HypFallback.init core ix)
-  -- Warm the sub-graph cache in proportion to the classes the base leaves to the search.
-  let searchClasses := namedClasses.countP (needsSearch core ix res stBase critBase)
+  -- Warm the sub-graph cache in proportion to the classes not already settled by base/satModels.
+  let searchClasses := namedClasses.countP fun a => !isFast a
   let warmNodes := min params.warmCacheNodes (8 * searchClasses)
   let stackPre? := stackSharedModel? core ix stBase critBase ctxBase sharedModels searchClasses
   let short := shortTurns params res.state
   let allTurns := short ++ longTurns params res.state
-  let tables := (core, res, stBase, ctxBase, sctxUnsat, sharedWithCtx, baseIdx, sharedIdx, ckp, hyp?, stackPre?)
+  let tables := (core, res, stBase, ctxBase, sctxUnsat, sharedWithCtx, baseIdx, sharedIdx, ckp, hyp?, stackPre?, satModels)
   let baseRun : Unit → Option SatSeedResult := fun _ =>
     let cache := Observability.timed "coupled.per_class.warm"
       (fun _ => warmCoupledCache core sctxBase warmNodes
-        (fun v => ckp.sharedWits.contains (stBase.rep.getD v 0))
+        (fun v => ckp.sharedWits.contains (stBase.rep.getD v 0) || ckp.satModelWits.contains (stBase.rep.getD v 0))
         (fun f xs => mapParallel numWorkers f xs 1))
       (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
     let pmIdxBase := buildPseudoModelIdx core sctxBase
     let solve := fun turns pc x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx
-      sctxBase sctxUnsat cache sig turns x hyp? (some ckp) (some pmIdxBase) (some pc)
+      sctxBase sctxUnsat cache sig turns x hyp? (some ckp) (some pmIdxBase) (some pc) #[] satModels
     let wave := fun turns pc a => coupledSolveAndVerifyWave core ix res stBase critBase sharedModels #[] stBase critBase
-      ctxBase sig (solve turns pc) true a
+      ctxBase sig (solve turns pc) true a satModels
     let individuals := replacedIndividuals core res critBase
     let own := settleOnOwnBase core ix res ctxBase sctxUnsat sig hyp? params individuals
     let outMap := Observability.timed "coupled.per_class.par" (fun _ =>
@@ -1159,7 +1202,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
         coupledTakeBaseTurns core ix res critBase ctxBase sctxUnsat numWorkers params sig
           (findAltBasePremises core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat sig)
           hyp? (fun turns a => (own (turns.headD 0) a).or (coupledSolveAndVerify core ix res stBase critBase
-            sharedModels #[] stBase critBase ctxBase sig (solve turns {}) a)) certsList0
+            sharedModels #[] stBase critBase ctxBase sig (solve turns {}) a satModels)) certsList0
     finishClasses core stBase critBase namedClasses numWorkers certsList (tables, cache, pmIdxBase)
   match stackPre? with
   | some (stSat, critSat, ctxSat) =>
@@ -1174,7 +1217,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
           (fun _ => [])
         let cache := Observability.timed "coupled.per_class.stack_warm"
           (fun _ => warmCoupledCache core sctxSat warmNodes
-            (fun v => ckp.sharedWits.contains (stSat.rep.getD v 0))
+            (fun v => ckp.sharedWits.contains (stSat.rep.getD v 0) || ckp.satModelWits.contains (stSat.rep.getD v 0))
             (fun f xs => mapParallel numWorkers f xs 1))
           (fun c => [("warm_nodes", .nat warmNodes), ("cached", .nat c.byNode.size)])
         let pmIdxSat := Observability.timed "coupled.per_class.pm_sat"
@@ -1204,7 +1247,7 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
           if satSharedModels.isEmpty then (ckp, waves)
           else
             let ckp2 := Observability.timed "coupled.per_class.ckp_sat"
-              (fun _ => harvestCKP core ix res stBase critBase sharedModels sig satSharedModels)
+              (fun _ => harvestCKP core ix res stBase critBase sharedModels sig satSharedModels satModels)
               (fun k => [("settled", .nat k.settledByShared.size), ("sat_wits", .nat k.satSharedWits.size),
                          ("open_poss", .nat k.totalOpenPoss), ("max_poss", .nat k.maxOpenPoss)])
             let isFast2 : IRI → Bool := fun a =>
@@ -1217,8 +1260,8 @@ def coupledSolveWithBase (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result
         let outMap := Observability.timed "coupled.per_class.stack_par" (fun _ =>
           runCKPWaves numWorkers params.tasksPerWorker
             (fun pc a => coupledSolveAndVerifyWithFallbackWave core ix res stBase critBase ctxBase sharedModels satSharedModels stSat critSat ctxSat sig
-              (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxSat sctxUnsat cache sig allTurns x hyp? (some ckpSat) (some pmIdxSat) (some pc) satSharedModels)
-              (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat {} sig allTurns x hyp? (some ckp) (some pmIdxBase) (some pc)) a)
+              (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxSat sctxUnsat cache sig allTurns x hyp? (some ckpSat) (some pmIdxSat) (some pc) satSharedModels satModels)
+              (fun x => solveOneClassCoupled core params res stBase critBase baseIdx sharedModels sharedIdx sctxBase sctxUnsat {} sig allTurns x hyp? (some ckp) (some pmIdxBase) (some pc) #[] satModels) a satModels)
             (absorbWavePayloads core sig) wavesSat {} {})
           (fun m => [("classes", .nat namedClasses.length), ("settled", .nat m.size), ("waves", .nat wavesSat.length)])
         (namedClasses.map fun a => (a, outMap[a]?) : List (IRI × Option VerifiedClassOut))
@@ -1455,6 +1498,19 @@ def par2CustomData (seqFirst : Bool) (namedClasses : List IRI) (f g : Unit → O
     let (hWeak?, hStrong?) := par2 f g
     settle hWeak? hStrong?
 
+/-- Build and kernel-certify complementary disjunction-resolved saturation models when open
+    disjunctions dominate saturation (`reasons[0] ≥ 64`) and no ABox individual is critical. -/
+def buildCertifiedSatModels (core : CoreTBox p) (ix : CoreTBox.Index) (res : Result)
+    (hasCritABox : Bool) (auto? : Option RoleAuto) (sig : Std.HashSet IRI) : Array (State × Array Bool) :=
+  if !hasCritABox && res.reasons.getD 0 0 ≥ 64 then
+    let raw := Observability.timed "coupled.sat_models"
+      (fun _ => realizeSatModels core ix res auto? sig)
+      (fun ms => [("built", .nat ms.size)])
+    Observability.timed "coupled.sat_models.cert"
+      (fun _ => raw.filter fun m => certifySatClosedStrict core m.1 m.2)
+      (fun ms => [("certified", .nat ms.size)])
+  else #[]
+
 /-- Run the coupled classifier on a normalized `SROIQD.Problem`, returning either a complete
     `pureHierarchy?` or a certified partial `SatSeedResult` of all settled classes. Trace events
     (`Observability`) mark every stage; they do not change what the function means. -/
@@ -1517,6 +1573,9 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome)])
     else
+      -- Disjunction-resolved multi-model saturation: when open disjunctions dominate saturation,
+      -- build 2–4 complementary clones of `res.state` and certify each via tree-exact `certifySatClosedStrict`.
+      let satModels := buildCertifiedSatModels core ix res hasCritABox auto? sig
       -- `LocalCertCtx` certifies collapsed chain closure on `stBase`; when chains are present,
       -- tighten `critLocal` with collapsed chain status so V-path-saved nodes do not fail `certLocalCertCtx`.
       let critLocal :=
@@ -1529,11 +1588,11 @@ def classifyCoupledProblem (p0 : Problem) (namedClasses : List IRI) (numWorkers 
         (fun _ => Observability.timed "coupled.certify_ctx"
           (fun _ => certLocalCertCtx core ix res.state critLocal ctx) (fun b => [("ok", .bool b)]))
         (fun _ => Observability.timed "coupled.shared_models"
-          (fun _ => coupledSharedRaw core ix res res.state critLocal ctx numWorkers params)
+          (fun _ => coupledSharedRaw core ix res res.state critLocal ctx numWorkers params none (!satModels.isEmpty))
           (fun r => [("built", .nat (r.2.filterMap id).length)]))
         (fun sharedRaw => Observability.timed "coupled.per_class"
           (fun _ => coupledSolveWithBase core ix res res.state critLocal ctx numWorkers params namedClasses
-            sig sharedRaw (some ctx) sharedRaw.1)
+            sig sharedRaw (some ctx) sharedRaw.1 satModels)
           (fun r => [("answered", .bool (r.bind (·.pureHierarchy?)).isSome),
                      ("seeded", .bool r.isSome), ("classes", .nat namedClasses.length)]))
         (fun _ => Observability.timed "coupled.crit_abox"
@@ -1547,7 +1606,7 @@ def classifyCoupledModule (o : Ontology) (namedClasses : List IRI) (numWorkers :
     (useNominalAbsorption : Bool := false) : Option SatSeedResult :=
   if !namedClasses.all (fun c => isCoreClassIRI c && !usesAbsorbPrefix c) then none
   else
-    let absorbed := Observability.timed "coupled.absorb" fun _ => absorbOntology o
+    let absorbed := Observability.timed "coupled.absorb" fun _ => absorbOntologySat o
     let nomAbs := if useNominalAbsorption then
         Observability.timed "coupled.nominal_absorb" fun _ => nominalAbsorb absorbed
       else absorbed
